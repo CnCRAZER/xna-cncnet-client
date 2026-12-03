@@ -1323,7 +1323,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
                 // note this is not reached for the rejection case
                 connectionManager.SendCustomMessage(new QueuedMessage("PRIVMSG " + sender + " :\u0001" +
                     ProgramConstants.GAME_INVITATION_FAILED_CTCP_COMMAND + "\u0001",
-                    QueuedMessageType.CHAT_MESSAGE, 0));
+                    QueuedMessageType.CHAT_MESSAGE, QueuedMessagePriority.USER_CHAT));
 
                 return;
             }

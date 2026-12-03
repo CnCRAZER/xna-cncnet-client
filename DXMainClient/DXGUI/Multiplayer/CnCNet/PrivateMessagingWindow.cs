@@ -534,7 +534,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             string userName = lbUserList.SelectedItem.Text;
 
             connectionManager.SendCustomMessage(new QueuedMessage("PRIVMSG " + userName + " :" + tbMessageInput.Text,
-                QueuedMessageType.CHAT_MESSAGE, 0));
+                QueuedMessageType.CHAT_MESSAGE, QueuedMessagePriority.USER_CHAT));
 
             PrivateMessageUser pmUser = privateMessageUsers.Find(u => u.IrcUser.Name == userName);
             if (pmUser == null)

@@ -364,6 +364,44 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
         private void TunnelHandler_CurrentTunnelPinged(object sender, EventArgs e) => UpdatePing();
 
+        /// <summary>
+        /// The tunnel ping this client last reported to the lobby, or null if none was sent.
+        /// </summary>
+        private int? lastSentTunnelPing;
+
+        private DateTime lastTunnelPingSentAt;
+
+        /// <summary>
+        /// Set when the next tunnel ping must be reported even if it has not changed,
+        /// for example because a player joined who has not seen it yet.
+        /// </summary>
+        private bool tunnelPingResendNeeded = true;
+
+        /// <summary>
+        /// The tunnel is pinged every 20 seconds. Reporting every result costs every
+        /// player one IRC line each time, so only report a ping that changed noticeably,
+        /// one that a new player has not seen yet, and otherwise once a minute.
+        /// </summary>
+        private bool ShouldSendTunnelPing(int ping)
+        {
+            const int minimumChangeMs = 10;
+            TimeSpan maximumInterval = TimeSpan.FromSeconds(60);
+
+            if (tunnelPingResendNeeded || lastSentTunnelPing == null)
+                return true;
+
+            int lastPing = lastSentTunnelPing.Value;
+
+            // Switching between a known and an unknown (negative) ping always counts as a change
+            if ((lastPing < 0) != (ping < 0))
+                return true;
+
+            if (Math.Abs(ping - lastPing) >= minimumChangeMs)
+                return true;
+
+            return DateTime.UtcNow - lastTunnelPingSentAt >= maximumInterval;
+        }
+
         private void UpdateNegotiationUI()
         {
             if (_tunnelMode != TunnelMode.V3Dynamic || !_negotiationStatusPanel.Enabled)
@@ -445,6 +483,10 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             TopBar.SwitchToPrimary();
             WindowManager.SelectedControl = tbChatInput;
             ResetAutoReadyCheckbox();
+
+            // This object is reused for every game room, so forget the previous room's report
+            lastSentTunnelPing = null;
+            tunnelPingResendNeeded = true;
             UpdatePing();
             UpdateDiscordPresence(true);
         }
@@ -454,7 +496,15 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             if (tunnelHandler.CurrentTunnel == null || _tunnelMode == TunnelMode.V3Dynamic)
                 return;
 
-            channel.SendCTCPMessage("TNLPNG " + tunnelHandler.CurrentTunnel.Ping.Milliseconds, QueuedMessageType.SYSTEM_MESSAGE, 10);
+            int ping = tunnelHandler.CurrentTunnel.Ping.Milliseconds;
+
+            if (ShouldSendTunnelPing(ping))
+            {
+                channel.SendCTCPMessage("TNLPNG " + ping, QueuedMessageType.TUNNEL_PING_MESSAGE, QueuedMessagePriority.BACKGROUND, true);
+                lastSentTunnelPing = ping;
+                lastTunnelPingSentAt = DateTime.UtcNow;
+                tunnelPingResendNeeded = false;
+            }
 
             PlayerInfo pInfo = Players.Find(p => p.Name.Equals(ProgramConstants.PLAYERNAME));
             if (pInfo != null)
@@ -765,7 +815,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             sb.Append(";");
             sb.Append(Convert.ToInt32(isCustomPassword));
 
-            channel.SendCTCPMessage(sb.ToString(), QueuedMessageType.GAME_SETTINGS_MESSAGE, 11);
+            channel.SendCTCPMessage(sb.ToString(), QueuedMessageType.GAME_LOBBY_SETTINGS_MESSAGE, 11);
         }
 
         private void ApplyGameLobbySettings(string sender, string message)
@@ -1025,6 +1075,11 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             PlayerInfo pInfo = new PlayerInfo(e.User.IRCUser.Name);
             Players.Add(pInfo);
 
+            // The new player has not seen our tunnel ping yet. Report it with the next
+            // tunnel ping result rather than right away, so that it arrives after the
+            // host's player list and the new player can match it to us.
+            tunnelPingResendNeeded = true;
+
             while (Players.Count + AIPlayers.Count > MAX_PLAYER_COUNT && AIPlayers.Count > 0)
                 AIPlayers.RemoveAt(AIPlayers.Count - 1);
 
@@ -1255,13 +1310,13 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 sb.Append(tunnelHandler.CurrentTunnel.Address + ":");
                 sb.Append(playerPorts[pId]);
             }
-            channel.SendCTCPMessage(sb.ToString(), QueuedMessageType.SYSTEM_MESSAGE, 10);
+            channel.SendCTCPMessage(sb.ToString(), QueuedMessageType.SYSTEM_MESSAGE, QueuedMessagePriority.GAME_START);
         }
 
         private void SendStartV3ToPlayers()
         {
             //STARTV3 345353;1234567891;Player1;[tunnelIP]:[tunnelPort];9876543210;Player2;[tunnelIP]:[tunnelPort]
-            channel.SendCTCPMessage($"STARTV3 {UniqueGameID};{_negotiator.GenerateV3StartPayload()}", QueuedMessageType.SYSTEM_MESSAGE, 10);
+            channel.SendCTCPMessage($"STARTV3 {UniqueGameID};{_negotiator.GenerateV3StartPayload()}", QueuedMessageType.SYSTEM_MESSAGE, QueuedMessagePriority.GAME_START);
         }
 
         private void ShowFailedNegotiations()
@@ -1357,7 +1412,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
             channel.SendCTCPMessage(
                 string.Format("OR {0}", intValue),
-                QueuedMessageType.GAME_SETTINGS_MESSAGE, 6);
+                QueuedMessageType.GAME_SETTINGS_MESSAGE, QueuedMessagePriority.PLAYER_REQUEST);
         }
 
         protected override void RequestReadyStatus()
@@ -1368,7 +1423,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                     "you will be unable to participate in the match.").L10N("Client:Main:HostMustReplaceMap"));
 
                 if (chkAutoReady.Checked)
-                    channel.SendCTCPMessage("R 0", QueuedMessageType.GAME_PLAYERS_READY_STATUS_MESSAGE, 5);
+                    channel.SendCTCPMessage("R 0", QueuedMessageType.GAME_PLAYERS_READY_STATUS_MESSAGE, QueuedMessagePriority.PLAYER_REQUEST);
 
                 return;
             }
@@ -1384,7 +1439,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             else if (!pInfo.Ready)
                 readyState = 1;
 
-            channel.SendCTCPMessage($"R {readyState}", QueuedMessageType.GAME_PLAYERS_READY_STATUS_MESSAGE, 5);
+            channel.SendCTCPMessage($"R {readyState}", QueuedMessageType.GAME_PLAYERS_READY_STATUS_MESSAGE, QueuedMessagePriority.PLAYER_REQUEST);
         }
 
         protected override void AddNotice(string message, Color color) => channel.AddMessage(new ChatMessage(color, message));
@@ -2631,7 +2686,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         protected override void BroadcastDiceRoll(int dieSides, int[] results)
         {
             string resultString = string.Join(",", results);
-            channel.SendCTCPMessage($"{DICE_ROLL_MESSAGE} {dieSides},{resultString}", QueuedMessageType.CHAT_MESSAGE, 0);
+            channel.SendCTCPMessage($"{DICE_ROLL_MESSAGE} {dieSides},{resultString}", QueuedMessageType.CHAT_MESSAGE, QueuedMessagePriority.USER_CHAT);
             PrintDiceRollResult(ProgramConstants.PLAYERNAME, dieSides, results);
         }
 
@@ -2784,6 +2839,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             }
 
             CopyPlayerDataToUI();
+
+            // Pings measured against the new tunnel must be reported even if unchanged
+            tunnelPingResendNeeded = true;
             UpdatePing();
 
             _negotiator.ApplyStaticTunnel(tunnel);
@@ -2909,7 +2967,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             AddNotice(string.Format("Uploading map {0} to the CnCNet map database complete.".L10N("Client:Main:UpdateMapToDBSuccess"), e.Map.Name));
             if (e.Map == Map)
             {
-                channel.SendCTCPMessage(MAP_SHARING_DOWNLOAD_REQUEST + " " + Map.SHA1, QueuedMessageType.SYSTEM_MESSAGE, 9);
+                channel.SendCTCPMessage(MAP_SHARING_DOWNLOAD_REQUEST + " " + Map.SHA1, QueuedMessageType.MAP_SHARING_DOWNLOAD_MESSAGE, 9, true);
             }
         }
 
@@ -2927,7 +2985,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 Logger.Log("HandleMapUploadRequest: Map " + mapSHA1 + " is already uploaded, sending download notification.");
 
                 if (Map != null && Map.SHA1 == mapSHA1)
-                    channel.SendCTCPMessage(MAP_SHARING_DOWNLOAD_REQUEST + " " + mapSHA1, QueuedMessageType.SYSTEM_MESSAGE, 9);
+                    channel.SendCTCPMessage(MAP_SHARING_DOWNLOAD_REQUEST + " " + mapSHA1, QueuedMessageType.MAP_SHARING_DOWNLOAD_MESSAGE, 9, true);
 
                 return;
             }
@@ -3178,7 +3236,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             sb.Append(";");
             sb.Append(ddDifficulty?.SelectedIndex ?? -1);
 
-            broadcastChannel.SendCTCPMessage(sb.ToString(), QueuedMessageType.SYSTEM_MESSAGE, 20);
+            broadcastChannel.SendCTCPMessage(sb.ToString(), QueuedMessageType.GAME_BROADCASTING_MESSAGE, QueuedMessagePriority.BACKGROUND);
         }
 
 

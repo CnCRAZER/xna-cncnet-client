@@ -276,7 +276,7 @@ namespace DTAClient.Online
 
             string colorString = ((char)03).ToString() + color.IrcColorId.ToString("D2");
 
-            connection.QueueMessage(QueuedMessageType.CHAT_MESSAGE, 0,
+            connection.QueueMessage(QueuedMessageType.CHAT_MESSAGE, QueuedMessagePriority.USER_CHAT,
                 "PRIVMSG " + ChannelName + " :" + colorString + message);
         }
 

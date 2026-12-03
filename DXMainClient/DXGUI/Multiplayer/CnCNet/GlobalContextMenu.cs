@@ -132,7 +132,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             }
 
             connectionManager.SendCustomMessage(new QueuedMessage(
-                "PRIVMSG " + ircUser.Name + " :\u0001" + messageBody + "\u0001", QueuedMessageType.CHAT_MESSAGE, 0
+                "PRIVMSG " + ircUser.Name + " :\u0001" + messageBody + "\u0001", QueuedMessageType.CHAT_MESSAGE, QueuedMessagePriority.USER_CHAT
             ));
         }
 

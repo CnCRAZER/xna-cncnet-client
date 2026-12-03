@@ -749,7 +749,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
                     sb.Append(";");
                 }
                 sb.Remove(sb.Length - 1, 1);
-                channel.SendCTCPMessage(sb.ToString(), QueuedMessageType.SYSTEM_MESSAGE, 9);
+                channel.SendCTCPMessage(sb.ToString(), QueuedMessageType.SYSTEM_MESSAGE, QueuedMessagePriority.GAME_START);
 
                 AddNotice("Starting game...".L10N("Client:Main:StartingGame"));
                 started = true;
@@ -887,7 +887,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             sb.Append(";");
             sb.Append(CoopDifficulty);
 
-            broadcastChannel.SendCTCPMessage(sb.ToString(), QueuedMessageType.SYSTEM_MESSAGE, 20);
+            broadcastChannel.SendCTCPMessage(sb.ToString(), QueuedMessageType.GAME_BROADCASTING_MESSAGE, QueuedMessagePriority.BACKGROUND);
         }
 
         public override string GetSwitchName() => "Load Game".L10N("Client:Main:LoadGame");
@@ -958,7 +958,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
 
         private void SendStartV3ToPlayers()
             => channel.SendCTCPMessage($"{START_GAME_V3_CTCP_COMMAND} {_negotiator.GenerateV3StartPayload()}",
-                QueuedMessageType.SYSTEM_MESSAGE, 9);
+                QueuedMessageType.SYSTEM_MESSAGE, QueuedMessagePriority.GAME_START);
 
         private void StartV3Game()
         {

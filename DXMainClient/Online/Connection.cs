@@ -838,12 +838,13 @@ namespace DTAClient.Online
                     case "PING":
                         if (parameters.Count > 0)
                         {
-                            QueueMessage(new QueuedMessage("PONG " + parameters[0], QueuedMessageType.SYSTEM_MESSAGE, 5000));
+                            // Answer straight away: a late PONG can get the client disconnected
+                            SendMessage("PONG " + parameters[0]);
                             Logger.Log("PONG " + parameters[0]);
                         }
                         else
                         {
-                            QueueMessage(new QueuedMessage("PONG", QueuedMessageType.SYSTEM_MESSAGE, 5000));
+                            SendMessage("PONG");
                             Logger.Log("PONG");
                         }
                         break;
@@ -1201,6 +1202,7 @@ namespace DTAClient.Online
                     case QueuedMessageType.WHOIS_MESSAGE:
                     case QueuedMessageType.GAME_CHEATER_MESSAGE:
                     case QueuedMessageType.GAME_NEGOTIATION_MESSAGE:
+                    case QueuedMessageType.GAME_LOBBY_SETTINGS_MESSAGE:
                         AddSpecialQueuedMessage(qm);
                         break;
                     case QueuedMessageType.INSTANT_MESSAGE:

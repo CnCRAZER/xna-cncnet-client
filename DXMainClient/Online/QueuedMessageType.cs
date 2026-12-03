@@ -21,5 +21,24 @@
         INSTANT_MESSAGE,
         GAME_PLAYERS_EXTRA_MESSAGE,
         GAME_NEGOTIATION_MESSAGE,
+
+        /// <summary>
+        /// The host's lobby settings (GSETTINGS: room name, player limit, skill level,
+        /// password). Kept apart from GAME_SETTINGS_MESSAGE, so that a queued GSETTINGS
+        /// and a queued game options message (GO) can no longer replace each other.
+        /// </summary>
+        GAME_LOBBY_SETTINGS_MESSAGE,
+
+        /// <summary>
+        /// A player's tunnel ping report (TNLPNG). A queued report is replaced by a newer one.
+        /// </summary>
+        TUNNEL_PING_MESSAGE,
+
+        /// <summary>
+        /// The host's "map is uploaded, download it" notice (MAPOK). A queued notice is
+        /// replaced by a newer one, so several players asking for the same map at once
+        /// get one notice instead of one each.
+        /// </summary>
+        MAP_SHARING_DOWNLOAD_MESSAGE,
     }
 }
