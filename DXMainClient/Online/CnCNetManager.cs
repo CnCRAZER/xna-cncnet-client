@@ -112,6 +112,18 @@ namespace DTAClient.Online
         /// </remarks>
         private List<IRCUser> userList = [];
 
+        /// <summary>
+        /// The users of <see cref="userList"/> by their exact name, so that looking up a user
+        /// doesn't scan the whole list. Joining a channel of 1000 users used to cost about
+        /// half a million name comparisons on the UI thread.
+        /// </summary>
+        /// <remarks>
+        /// Must hold the same users as <see cref="userList"/>. Every change to that list
+        /// goes through <see cref="AddUserToNameIndex"/>, <see cref="RemoveUserAt"/>,
+        /// <see cref="ClearUserList"/> or <see cref="DoUserNicknameChange"/>.
+        /// </remarks>
+        private readonly Dictionary<string, IRCUser> usersByName = new Dictionary<string, IRCUser>(StringComparer.Ordinal);
+
         /// <remarks>
         /// Set when a change may have broken the name order of UserList
         /// </remarks>
@@ -463,7 +475,7 @@ namespace DTAClient.Online
                 }
             }
 
-            userList.Clear();
+            ClearUserList();
 
             MainChannel.AddMessage(new ChatMessage(Color.Red, "Connection to CnCNet has been lost.".L10N("Client:Main:ConnectToCncNetHasLost")));
             connected = false;
@@ -514,7 +526,7 @@ namespace DTAClient.Online
             MainChannel.AddMessage(new ChatMessage("You have disconnected from CnCNet.".L10N("Client:Main:CncNetDisconnected")));
             connected = false;
 
-            userList.Clear();
+            ClearUserList();
 
             Disconnected?.Invoke(this, EventArgs.Empty);
         }
@@ -584,7 +596,7 @@ namespace DTAClient.Online
             if (string.IsNullOrEmpty(ident))
                 return;
 
-            IRCUser user = userList.Find(u => u.Name == userName);
+            IRCUser user = FindUserByExactName(userName);
             if (user != null && string.IsNullOrEmpty(user.Ident))
                 user.Ident = ident;
         }
@@ -628,15 +640,9 @@ namespace DTAClient.Online
             IRCUser ircUser = null;
 
             // Check if we already know this user from another channel
-            // Avoid LINQ here for performance reasons
-            foreach (var user in userList)
-            {
-                if (user.Name == name)
-                {
-                    ircUser = (IRCUser)user.Clone();
-                    break;
-                }
-            }
+            IRCUser knownUser = FindUserByExactName(name);
+            if (knownUser != null)
+                ircUser = (IRCUser)knownUser.Clone();
 
             // If we don't know the user, create a new one
             if (ircUser == null)
@@ -699,7 +705,72 @@ namespace DTAClient.Online
                 userList.Insert(index < 0 ? ~index : index, user);
             }
 
+            AddUserToNameIndex(user);
             UserAdded?.Invoke(this, new UserEventArgs(user));
+        }
+
+        /// <summary>
+        /// Finds a user in the global user list by their exact (case-sensitive) name.
+        /// </summary>
+        private IRCUser FindUserByExactName(string userName)
+        {
+            usersByName.TryGetValue(userName, out IRCUser user);
+            return user;
+        }
+
+        /// <summary>
+        /// Finds a user in the global user list by name, ignoring case the same way as
+        /// comparing ToLower() of both names.
+        /// </summary>
+        /// <returns>The user's index in the global user list, or -1.</returns>
+        private int FindUserIndexIgnoreCase(string userName)
+        {
+            // Names nearly always arrive with their exact case, so try that first.
+            IRCUser user = FindUserByExactName(userName);
+            if (user != null)
+                return userList.IndexOf(user);
+
+            string lowerName = userName.ToLower();
+
+            return userList.FindIndex(u => u.Name.ToLower() == lowerName);
+        }
+
+        private void AddUserToNameIndex(IRCUser user)
+        {
+            // If two entries ever share a name, keep the one that is already indexed.
+            usersByName.TryAdd(user.Name, user);
+        }
+
+        /// <summary>
+        /// Removes a user from the global user list and from the name index.
+        /// </summary>
+        private void RemoveUserAt(int index)
+        {
+            IRCUser user = userList[index];
+            userList.RemoveAt(index);
+            RemoveUserFromNameIndex(user);
+        }
+
+        /// <summary>
+        /// Removes a user's current name from the name index, if the name points to that user.
+        /// </summary>
+        private void RemoveUserFromNameIndex(IRCUser user)
+        {
+            if (!usersByName.TryGetValue(user.Name, out IRCUser indexedUser) || indexedUser != user)
+                return;
+
+            usersByName.Remove(user.Name);
+
+            // Point the name at any other entry with the same name.
+            IRCUser sameName = userList.Find(u => u != user && u.Name == user.Name);
+            if (sameName != null)
+                usersByName[user.Name] = sameName;
+        }
+
+        private void ClearUserList()
+        {
+            userList.Clear();
+            usersByName.Clear();
         }
 
         public void OnUserKicked(string channelName, string userName)
@@ -776,7 +847,7 @@ namespace DTAClient.Online
         /// <param name="channelName">The name of the channel.</param>
         public void RemoveChannelFromUser(string userName, string channelName)
         {
-            var userIndex = userList.FindIndex(user => user.Name.ToLower() == userName.ToLower());
+            var userIndex = FindUserIndexIgnoreCase(userName);
             if (userIndex > -1)
             {
                 var ircUser = userList[userIndex];
@@ -784,7 +855,7 @@ namespace DTAClient.Online
 
                 if (ircUser.Channels.Count == 0)
                 {
-                    userList.RemoveAt(userIndex);
+                    RemoveUserAt(userIndex);
                     UserRemoved?.Invoke(this, new UserNameIndexEventArgs(userIndex, userName));
                 }
             }
@@ -804,6 +875,7 @@ namespace DTAClient.Online
                 return;
 
             var channelUserList = new List<ChannelUser>();
+            var newUsers = new List<IRCUser>();
 
             foreach (string userName in incomingUserList)
             {
@@ -823,14 +895,15 @@ namespace DTAClient.Online
                 }
 
                 // Check if we already know the IRC user from another channel
-                IRCUser ircUser = userList.Find(u => u.Name == name);
+                IRCUser ircUser = FindUserByExactName(name);
 
                 // If the user isn't familiar to us already,
                 // create a new user instance and add it to the global user list
                 if (ircUser == null)
                 {
                     ircUser = new IRCUser(name);
-                    userList.Add(ircUser);
+                    AddUserToNameIndex(ircUser);
+                    newUsers.Add(ircUser);
                 }
 
                 var channelUser = new ChannelUser(ircUser);
@@ -841,10 +914,40 @@ namespace DTAClient.Online
                 channelUserList.Add(channelUser);
             }
 
-            userList = userList.OrderBy(u => u.Name).ToList();
+            InsertNamesReplyUsers(newUsers);
             MultipleUsersAdded?.Invoke(this, EventArgs.Empty);
 
             channel.OnUserListReceived(channelUserList);
+        }
+
+        /// <summary>
+        /// Adds the new users of one user list (NAMES) reply to the global user list, keeping it sorted.
+        /// </summary>
+        /// <remarks>
+        /// This used to re-sort the whole list after every reply, and a channel of 1000 users
+        /// sends about 30 replies. Now each new user is inserted at its sorted place instead,
+        /// and the whole list is sorted only when a rename may have broken its order.
+        /// The order is the same as before: <see cref="IRCUser.CompareTo"/> compares names
+        /// the same way as sorting by name did.
+        /// </remarks>
+        private void InsertNamesReplyUsers(List<IRCUser> newUsers)
+        {
+            if (newUsers.Count == 0)
+                return;
+
+            if (userListNeedsSort)
+            {
+                userList.AddRange(newUsers);
+                userList = userList.OrderBy(u => u).ToList();
+                userListNeedsSort = false;
+                return;
+            }
+
+            foreach (IRCUser user in newUsers)
+            {
+                int index = userList.BinarySearch(user);
+                userList.Insert(index < 0 ? ~index : index, user);
+            }
         }
 
         public void OnUserQuitIRC(string userName)
@@ -856,11 +959,12 @@ namespace DTAClient.Online
         {
             new List<Channel>(channels).ForEach(ch => ch.OnUserQuitIRC(userName));
 
-            int userIndex = userList.FindIndex(user => user.Name == userName);
+            IRCUser quitUser = FindUserByExactName(userName);
+            int userIndex = quitUser == null ? -1 : userList.IndexOf(quitUser);
 
             if (userIndex > -1)
             {
-                userList.RemoveAt(userIndex);
+                RemoveUserAt(userIndex);
                 UserRemoved?.Invoke(this, new UserNameIndexEventArgs(userIndex, userName));
             }
         }
@@ -919,7 +1023,7 @@ namespace DTAClient.Online
                     return;
             }
 
-            var user = userList.Find(u => u.Name == userName);
+            var user = FindUserByExactName(userName);
             if (user != null)
             {
                 user.GameID = gameIndex;
@@ -998,14 +1102,23 @@ namespace DTAClient.Online
 
         private void DoUserNicknameChange(string oldNickname, string newNickname)
         {
-            IRCUser user = userList.Find(u => u.Name.ToUpper() == oldNickname.ToUpper());
+            IRCUser user = FindUserByExactName(oldNickname);
+            if (user == null)
+            {
+                string upperOldNickname = oldNickname.ToUpper();
+                user = userList.Find(u => u.Name.ToUpper() == upperOldNickname);
+            }
+
             if (user == null)
             {
                 Logger.Log("DoUserNicknameChange: Failed to find user with nickname " + oldNickname);
                 return;
             }
             string realOldNickname = user.Name; // To make sure that case matches
+
+            RemoveUserFromNameIndex(user);
             user.Name = newNickname;
+            AddUserToNameIndex(user);
 
             // userList may now be out of name order. Don't re-sort it here; adding the next user re-sorts it.
             // Re-sorting here would make the private messaging window remove the wrong users from its list,

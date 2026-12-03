@@ -133,10 +133,39 @@ namespace DTAClient.Online
 
         public void OnUserListReceived(List<ChannelUser> userList)
         {
+            // New users of a sorted collection are added together after the loop,
+            // so that the sorted list is walked once instead of once per user.
+            var sortedUsers = users as SortedUserCollection<ChannelUser>;
+            var newSortedUsers = new List<(string Username, ChannelUser Item)>();
+            var newSortedUserNames = new Dictionary<string, ChannelUser>();
+
             for (int i = 0; i < userList.Count; i++)
             {
                 ChannelUser user = userList[i];
                 var existingUser = users.Find(user.IRCUser.Name);
+
+                if (existingUser == null && sortedUsers != null)
+                {
+                    // A name repeated in the same reply counts as already known,
+                    // as it did when each user was added straight away.
+                    string lowerName = user.IRCUser.Name.ToLower();
+
+                    if (newSortedUserNames.TryGetValue(lowerName, out ChannelUser pendingUser))
+                    {
+                        if (IsChatChannel && pendingUser.IsAdmin != user.IsAdmin)
+                        {
+                            pendingUser.IsAdmin = user.IsAdmin;
+                            pendingUser.IsFriend = user.IsFriend;
+                        }
+
+                        continue;
+                    }
+
+                    newSortedUserNames.Add(lowerName, user);
+                    newSortedUsers.Add((user.IRCUser.Name, user));
+                    continue;
+                }
+
                 if (existingUser == null)
                 {
                     users.Add(user.IRCUser.Name, user);
@@ -154,6 +183,8 @@ namespace DTAClient.Online
                     }
                 }
             }
+
+            sortedUsers?.AddRange(newSortedUsers);
 
             UserListReceived?.Invoke(this, EventArgs.Empty);
         }

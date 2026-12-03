@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace DTAClient.Online
 {
@@ -51,6 +52,44 @@ namespace DTAClient.Online
                 }
 
                 currentNode = currentNode.Next;
+            }
+        }
+
+        /// <summary>
+        /// Adds several users at once. The result is the same as calling
+        /// <see cref="Add"/> for each of them in order, but the list is walked
+        /// only once instead of once per user.
+        /// </summary>
+        /// <remarks>
+        /// A user list (NAMES) reply carries up to about 50 names, and joining a
+        /// channel of 1000 users used to cost about half a million name comparisons
+        /// on the UI thread, because each name was inserted by walking the list from
+        /// its start. The names must not already be in the collection or repeat in
+        /// <paramref name="items"/>.
+        /// </remarks>
+        public void AddRange(IReadOnlyList<(string Username, T Item)> items)
+        {
+            if (items.Count == 0)
+                return;
+
+            // OrderBy is a stable sort, so users that compare as equal keep their
+            // order, the same as adding them one by one.
+            var sortedItems = items.OrderBy(i => i.Item, Comparer<T>.Create((a, b) => userComparer(a, b)));
+
+            var currentNode = linkedList.First;
+
+            foreach (var (username, item) in sortedItems)
+            {
+                // Add() places a user before the first node that compares greater,
+                // so skip every node that doesn't.
+                while (currentNode != null && userComparer(currentNode.Value, item) <= 0)
+                    currentNode = currentNode.Next;
+
+                var node = currentNode == null
+                    ? linkedList.AddLast(item)
+                    : linkedList.AddBefore(currentNode, item);
+
+                dictionary.Add(username.ToLower(), node);
             }
         }
 

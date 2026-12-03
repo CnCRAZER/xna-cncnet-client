@@ -150,6 +150,11 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
         private bool ctcpNoTunnelMessageShown = false;
         private bool ctcpNoTunnelForGamesMessageShown = false;
 
+        /// <summary>
+        /// Set while a rebuild of the player list is scheduled for the next frame.
+        /// </summary>
+        private bool playerListRefreshPending = false;
+
         private void GameList_ClientRectangleUpdated(object sender, EventArgs e)
         {
             panelGameFilters.ClientRectangle = lbGameList.ClientRectangle;
@@ -1455,7 +1460,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             OnChatMessagesCleared();
             currentChatChannel.Messages.ForEach(msg => AddMessageToChat(msg));
 
-            RefreshPlayerList(this, EventArgs.Empty);
+            RefreshPlayerListNow();
 
             if (currentChatChannel.ChannelName != "#cncnet" &&
                 currentChatChannel.ChannelName != gameCollection.GetGameChatChannelNameFromIdentifier(localGameID))
@@ -1464,8 +1469,32 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             }
         }
 
+        /// <summary>
+        /// Schedules a rebuild of the player list for the next frame.
+        /// </summary>
+        /// <remarks>
+        /// Every join, part, quit, kick, mode change and user list (NAMES) reply raises
+        /// an event, and the whole list used to be rebuilt for each of them. Joining a
+        /// busy channel, or a wave of users rejoining after a server split, brings
+        /// dozens or hundreds of these within one frame. Now the list is rebuilt once,
+        /// at the start of the next frame, however many events arrived.
+        /// </remarks>
         private void RefreshPlayerList(object sender, EventArgs e)
         {
+            if (playerListRefreshPending)
+                return;
+
+            playerListRefreshPending = true;
+            WindowManager.AddCallback(new Action(RefreshPlayerListNow));
+        }
+
+        private void RefreshPlayerListNow()
+        {
+            playerListRefreshPending = false;
+
+            if (currentChatChannel == null)
+                return;
+
             string selectedUserName = lbPlayerList.SelectedItem == null ?
                 string.Empty : lbPlayerList.SelectedItem.Text;
 
@@ -1504,7 +1533,9 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
         private void CurrentChatChannel_UserGameIndexUpdated(object sender, ChannelUserEventArgs e)
         {
             var ircUser = e.User.IRCUser;
-            var item = lbPlayerList.Items.Find(i => i.Text.StartsWith(ircUser.Name));
+            // Match the list item by its user, not by text: a name that starts another
+            // name ("Bob" and "Bobby") used to update the wrong player's icon.
+            var item = lbPlayerList.Items.Find(i => i.Tag == e.User);
 
             if (item == null)
                 return;
@@ -1771,6 +1802,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
                 if (gameIndex > -1)
                 {
                     lbGameList.HostedGames[gameIndex] = game;
+                    SortAndRefreshHostedGames();
                 }
                 else
                 {
@@ -1781,9 +1813,9 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
                         SoundPlayer.Play(sndGameCreated);
                     }
 
+                    // AddGame sorts and refreshes the list itself, so it is not refreshed a second time here.
                     lbGameList.AddGame(game);
                 }
-                SortAndRefreshHostedGames();
             }
             catch (Exception ex)
             {

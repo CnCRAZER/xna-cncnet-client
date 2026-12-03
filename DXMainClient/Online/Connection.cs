@@ -344,7 +344,12 @@ namespace DTAClient.Online
                 char[] chars = new char[decoder.GetCharCount(message, 0, bytesRead)];
                 int charCount = decoder.GetChars(message, 0, bytesRead, chars, 0);
                 string msg = new string(chars, 0, charCount);
-                Logger.Log("Message received: " + msg);
+
+                // Each line is logged again below as "RMP:" once it is parsed. Logging the raw
+                // chunk as well doubles the file writes on this thread, which delay every line
+                // behind it, so the raw form is only logged at a higher log level.
+                if (ProgramConstants.LOG_LEVEL > 1)
+                    Logger.Log("Message received: " + msg);
 
                 try
                 {
@@ -618,6 +623,24 @@ namespace DTAClient.Online
         }
 
         /// <summary>
+        /// Tells whether a received line is written to the log.
+        /// </summary>
+        /// <remarks>
+        /// Each log call opens and appends to the log file on the receive thread. Joining a
+        /// large channel brings hundreds of user list (353 NAMES) and WHO (352) lines in one
+        /// burst, so logging each of them delays the lines behind them, chat included.
+        /// Those two replies are only logged at a higher log level. The end of each list
+        /// (366 and 315) is still logged.
+        /// </remarks>
+        private static bool ShouldLogReceivedLine(string command)
+        {
+            if (ProgramConstants.LOG_LEVEL > 1)
+                return true;
+
+            return command != "353" && command != "352";
+        }
+
+        /// <summary>
         /// Handles a specific command received from the IRC server.
         /// </summary>
         private void PerformCommand(string message)
@@ -627,9 +650,12 @@ namespace DTAClient.Online
             message = message.Replace("\r", String.Empty);
             List<string> parameters = new List<string>();
             ParseIrcMessage(message, out prefix, out command, out parameters);
-            string paramString = String.Empty;
-            foreach (string param in parameters) { paramString = paramString + param + ","; }
-            Logger.Log("RMP: " + prefix + " " + command + " " + paramString);
+            if (ShouldLogReceivedLine(command))
+            {
+                // Same format as before: every parameter followed by a comma.
+                string paramString = parameters.Count == 0 ? string.Empty : string.Join(",", parameters) + ",";
+                Logger.Log("RMP: " + prefix + " " + command + " " + paramString);
+            }
 
             try
             {

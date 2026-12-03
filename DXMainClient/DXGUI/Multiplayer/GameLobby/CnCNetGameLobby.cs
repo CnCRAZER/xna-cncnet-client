@@ -36,7 +36,25 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
         private const double GAME_BROADCAST_INTERVAL = 30.0;
         private const double GAME_BROADCAST_ACCELERATION = 10.0;
-        private const double INITIAL_GAME_BROADCAST_DELAY = 10.0;
+
+        /// <summary>
+        /// Seconds from hosting until the game is first announced in the game list.
+        /// It was 10 seconds, so a new game stayed invisible for that long.
+        /// </summary>
+        private const double INITIAL_GAME_BROADCAST_DELAY = 3.0;
+
+        /// <summary>
+        /// Seconds from a change of the players, map or game mode until the game list is told,
+        /// so that a burst of changes (a player joining sends several) goes out as one broadcast.
+        /// </summary>
+        private const double GAME_BROADCAST_CHANGE_DELAY = 3.0;
+
+        /// <summary>
+        /// The least number of seconds between two broadcasts sent because of such changes.
+        /// A broadcast is a long line that uses about half of the server's flood allowance,
+        /// so sending it more often would slow down the lobby's own updates.
+        /// </summary>
+        private const double GAME_BROADCAST_MIN_SPACING = 15.0;
 
         private static readonly Color ERROR_MESSAGE_COLOR = Color.Yellow;
 
@@ -158,6 +176,13 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         private IRCColor chatColor;
 
         private XNATimerControl gameBroadcastTimer;
+
+        /// <summary>
+        /// The players, map and game mode as of the last game broadcast, or null before the first one.
+        /// </summary>
+        private string lastGameBroadcastSummary;
+
+        private DateTime lastGameBroadcastTime = DateTime.MinValue;
 
         private int playerLimit;
 
@@ -470,6 +495,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                     ProgramConstants.CNCNET_PROTOCOL_REVISION + ";" + localGame.ToLower()),
                     QueuedMessageType.SYSTEM_MESSAGE, 50));
 
+                lastGameBroadcastSummary = null;
                 gameBroadcastTimer.Enabled = true;
                 gameBroadcastTimer.Start();
                 gameBroadcastTimer.SetTime(TimeSpan.FromSeconds(INITIAL_GAME_BROADCAST_DELAY));
@@ -1578,6 +1604,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             }
 
             channel.SendCTCPMessage(sb.ToString(), QueuedMessageType.GAME_PLAYERS_MESSAGE, 11);
+
+            // Players joining or leaving always end up here.
+            ScheduleGameBroadcastIfChanged();
         }
 
         protected override void PlayerExtraOptions_OptionsChanged(object sender, EventArgs e)
@@ -1984,6 +2013,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             sb.Append(ddDifficulty?.SelectedIndex ?? -1);
 
             channel.SendCTCPMessage(sb.ToString(), QueuedMessageType.GAME_SETTINGS_MESSAGE, 11);
+
+            // Map and game mode changes always end up here.
+            ScheduleGameBroadcastIfChanged();
         }
 
         /// <summary>
@@ -3176,6 +3208,37 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         private void AccelerateGameBroadcasting() =>
             gameBroadcastTimer.Accelerate(TimeSpan.FromSeconds(GAME_BROADCAST_ACCELERATION));
 
+        private string GetGameBroadcastSummary() =>
+            string.Join(",", Players.Select(p => p.Name)) + ";" + (Map?.SHA1 ?? string.Empty) + ";" + (GameMode?.Name ?? string.Empty);
+
+        /// <summary>
+        /// Brings the next game broadcast forward when the players, map or game mode
+        /// changed since the last one.
+        /// </summary>
+        /// <remarks>
+        /// Before, only locking and unlocking did this, so the game list showed the old
+        /// player count and map for up to 30 seconds after a change. The broadcast goes out
+        /// <see cref="GAME_BROADCAST_CHANGE_DELAY"/> seconds after the change, and never
+        /// sooner than <see cref="GAME_BROADCAST_MIN_SPACING"/> seconds after the last one.
+        /// </remarks>
+        private void ScheduleGameBroadcastIfChanged()
+        {
+            if (!IsHost || !gameBroadcastTimer.Enabled || lastGameBroadcastSummary == null)
+                return;
+
+            if (GetGameBroadcastSummary() == lastGameBroadcastSummary)
+                return;
+
+            TimeSpan untilSpacingAllows = lastGameBroadcastTime + TimeSpan.FromSeconds(GAME_BROADCAST_MIN_SPACING) - DateTime.UtcNow;
+            TimeSpan delay = TimeSpan.FromSeconds(GAME_BROADCAST_CHANGE_DELAY);
+
+            if (untilSpacingAllows > delay)
+                delay = untilSpacingAllows;
+
+            if (gameBroadcastTimer.GetTime() > delay)
+                gameBroadcastTimer.SetTime(delay);
+        }
+
         private void BroadcastGame()
         {
             Channel broadcastChannel = connectionManager.FindChannel(gameCollection.GetGameBroadcastingChannelNameFromIdentifier(localGame));
@@ -3242,6 +3305,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             // room's broadcast, or the closed room would stay in everyone's game list.
             QueuedMessageType broadcastType = closed ? QueuedMessageType.SYSTEM_MESSAGE : QueuedMessageType.GAME_BROADCASTING_MESSAGE;
             broadcastChannel.SendCTCPMessage(sb.ToString(), broadcastType, 20);
+
+            lastGameBroadcastSummary = GetGameBroadcastSummary();
+            lastGameBroadcastTime = DateTime.UtcNow;
         }
 
 
