@@ -75,8 +75,31 @@ namespace DTAClient.Online
             get { return _attemptingConnection; }
         }
 
+        /// <summary>
+        /// The longest time the send thread waits before checking the queue and
+        /// the connection state again, in milliseconds.
+        /// </summary>
+        private const int SEND_QUEUE_MAX_WAIT_MS = 250;
+
         private List<QueuedMessage> MessageQueue = new List<QueuedMessage>();
         private TimeSpan MessageQueueDelay;
+
+        /// <summary>
+        /// Paces outgoing lines to match the server's flood control.
+        /// Null when the legacy fixed <see cref="MessageQueueDelay"/> is used instead.
+        /// </summary>
+        private IrcFloodLimiter floodLimiter;
+
+        /// <summary>
+        /// Wakes the send thread when a message is queued, so it does not have to poll.
+        /// </summary>
+        private readonly AutoResetEvent sendQueueSignal = new AutoResetEvent(false);
+
+        /// <summary>
+        /// Serializes writes to the socket. Lines are written by the send thread,
+        /// by callers of INSTANT_MESSAGE, and by the auto-ping timer.
+        /// </summary>
+        private readonly object sendLocker = new object();
 
         private NetworkStream serverStream;
         private TcpClient tcpClient;
@@ -157,6 +180,19 @@ namespace DTAClient.Online
 
             MessageQueueDelay = TimeSpan.FromMilliseconds(ClientConfiguration.Instance.SendSleep);
 
+            if (ClientConfiguration.Instance.UseIRCFloodLimiter)
+            {
+                floodLimiter = new IrcFloodLimiter(
+                    ClientConfiguration.Instance.IRCFloodWindowMs,
+                    ClientConfiguration.Instance.IRCFloodPenaltyMs,
+                    ClientConfiguration.Instance.IRCFloodBytesPerExtraSecond,
+                    ClientConfiguration.Instance.IRCFloodBurstBytes);
+            }
+            else
+            {
+                floodLimiter = null;
+            }
+
             Thread connection = new Thread(ConnectToServer);
             connection.Start();
         }
@@ -191,17 +227,29 @@ namespace DTAClient.Online
                         Logger.Log("Succesfully connected to " + server.Host + " on port " + server.Ports[i]);
                         client.EndConnect(result);
 
+                        // Set up the stream before the send thread starts. Otherwise
+                        // the send thread can take a message off the queue while
+                        // serverStream is still null, and SendMessage drops it.
+                        tcpClient = client;
+                        serverStream = tcpClient.GetStream();
+                        serverStream.ReadTimeout = 1000;
+
+                        // The server starts a fresh flood timer for every new connection.
+                        floodLimiter?.Reset();
+
                         _isConnected = true;
                         _attemptingConnection = false;
 
                         connectionManager.OnConnected();
 
-                        Thread sendQueueHandler = new Thread(RunSendQueue);
-                        sendQueueHandler.Start();
+                        // Reset before starting the thread, so that after a reconnect
+                        // HandleComm waits for this thread rather than seeing the
+                        // previous thread's "exited" flag.
+                        sendQueueExited = false;
 
-                        tcpClient = client;
-                        serverStream = tcpClient.GetStream();
-                        serverStream.ReadTimeout = 1000;
+                        Thread sendQueueHandler = new Thread(RunSendQueue);
+                        sendQueueHandler.IsBackground = true;
+                        sendQueueHandler.Start();
 
                         currentConnectedServerIP = server.Host;
                         HandleComm();
@@ -315,6 +363,9 @@ namespace DTAClient.Online
 
             _isConnected = false;
             disconnect = false;
+
+            // Let the send thread notice the disconnect without waiting for its timeout
+            sendQueueSignal.Set();
 
             if (connectionCut)
             {
@@ -906,47 +957,75 @@ namespace DTAClient.Online
 
         #region Sending commands
 
+        /// <summary>
+        /// The send thread. Takes messages off the queue in priority order and
+        /// writes them to the socket.
+        /// </summary>
+        /// <remarks>
+        /// With the flood limiter (the default), a message is sent as soon as the
+        /// limiter allows it: a short burst goes out at once, then lines follow at
+        /// the rate the server accepts. The next message is only chosen when it
+        /// can actually be sent, so a higher-priority message queued during a wait
+        /// still goes first, and queued lobby updates can still be merged.
+        /// Without the limiter, the client waits a fixed SendSleep after every line,
+        /// as older versions did.
+        /// </remarks>
         private void RunSendQueue()
         {
             while (_isConnected)
             {
-                string message = String.Empty;
+                string message = null;
+                int waitMs = SEND_QUEUE_MAX_WAIT_MS;
 
                 lock (messageQueueLocker)
                 {
-                    for (int i = 0; i < MessageQueue.Count; i++)
+                    int index = FindNextSendableMessageIndex(out int msUntilDelayedMessageIsDue);
+
+                    if (index == -1)
                     {
-                        QueuedMessage qm = MessageQueue[i];
-                        if (qm.Delay > 0)
+                        waitMs = Math.Min(waitMs, msUntilDelayedMessageIsDue);
+                    }
+                    else
+                    {
+                        TimeSpan floodDelay = TimeSpan.Zero;
+
+                        if (floodLimiter != null)
                         {
-                            if (qm.SendAt < DateTime.Now)
-                            {
-                                message = qm.Command;
+                            // Same byte count SendMessage writes: the line plus CR LF
+                            int byteCount = encoding.GetByteCount(MessageQueue[index].Command) + 2;
+                            floodDelay = floodLimiter.GetDelayBeforeNextSend(byteCount);
+                        }
 
-                                Logger.Log("Delayed message sent: " + qm.ID);
+                        if (floodDelay > TimeSpan.Zero)
+                        {
+                            waitMs = Math.Min(waitMs, (int)Math.Ceiling(floodDelay.TotalMilliseconds));
 
-                                MessageQueue.RemoveAt(i);
-                                break;
-                            }
+                            if (ProgramConstants.LOG_LEVEL > 1)
+                                Logger.Log("Send queue: waiting " + waitMs + " ms for the server's flood limit.");
                         }
                         else
                         {
+                            QueuedMessage qm = MessageQueue[index];
                             message = qm.Command;
-                            MessageQueue.RemoveAt(i);
-                            break;
+                            MessageQueue.RemoveAt(index);
+
+                            if (qm.Delay > 0)
+                                Logger.Log("Delayed message sent: " + qm.ID);
                         }
                     }
                 }
 
-                if (String.IsNullOrEmpty(message))
+                if (message == null)
                 {
-                    Thread.Sleep(10);
+                    // Wakes early when a new message is queued or the connection closes
+                    sendQueueSignal.WaitOne(Math.Max(1, waitMs));
                     continue;
                 }
 
                 SendMessage(message);
 
-                Thread.Sleep(MessageQueueDelay);
+                if (floodLimiter == null)
+                    Thread.Sleep(MessageQueueDelay);
             }
 
             lock (messageQueueLocker)
@@ -955,6 +1034,34 @@ namespace DTAClient.Online
             }
 
             sendQueueExited = true;
+        }
+
+        /// <summary>
+        /// Finds the first message in the queue that can be sent now. The queue is
+        /// kept in priority order, so this is the highest-priority sendable message.
+        /// Must be called while holding messageQueueLocker.
+        /// </summary>
+        /// <param name="msUntilDelayedMessageIsDue">If no message can be sent now,
+        /// how many milliseconds until the earliest delayed message is due;
+        /// otherwise <see cref="int.MaxValue"/>.</param>
+        /// <returns>The index of the message, or -1 if none can be sent now.</returns>
+        private int FindNextSendableMessageIndex(out int msUntilDelayedMessageIsDue)
+        {
+            msUntilDelayedMessageIsDue = int.MaxValue;
+            DateTime now = DateTime.Now;
+
+            for (int i = 0; i < MessageQueue.Count; i++)
+            {
+                QueuedMessage qm = MessageQueue[i];
+
+                if (qm.Delay <= 0 || qm.SendAt < now)
+                    return i;
+
+                double msUntilDue = Math.Ceiling((qm.SendAt - now).TotalMilliseconds);
+                msUntilDelayedMessageIsDue = Math.Min(msUntilDelayedMessageIsDue, (int)Math.Min(msUntilDue, int.MaxValue));
+            }
+
+            return -1;
         }
 
         /// <summary>
@@ -1016,16 +1123,28 @@ namespace DTAClient.Online
             Logger.Log("SRM: " + message);
 
             byte[] buffer = encoding.GetBytes(message + "\r\n");
-            if (serverStream.CanWrite)
+
+            // One writer at a time, so lines from different threads never interleave,
+            // and every line is counted by the flood limiter, including lines that
+            // skip the queue, because the server counts them too.
+            lock (sendLocker)
             {
+                if (!serverStream.CanWrite)
+                    return;
+
                 try
                 {
                     serverStream.Write(buffer, 0, buffer.Length);
                     serverStream.Flush();
+                    floodLimiter?.RecordSentLine(buffer.Length);
                 }
                 catch (IOException ex)
                 {
                     Logger.Log("Sending message to the server failed! Reason: " + ex.ToString());
+                }
+                catch (ObjectDisposedException ex)
+                {
+                    Logger.Log("Sending message to the server failed because the connection was closed. Reason: " + ex.ToString());
                 }
             }
         }
@@ -1046,6 +1165,8 @@ namespace DTAClient.Online
                     return false;
 
                 MessageQueue[previousMessageIndex] = qm;
+                sendQueueSignal.Set();
+
                 return true;
             }
         }
@@ -1096,6 +1217,8 @@ namespace DTAClient.Online
                         break;
                 }
             }
+
+            sendQueueSignal.Set();
         }
 
         /// <summary>

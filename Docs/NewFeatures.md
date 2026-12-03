@@ -14,6 +14,8 @@ Breaking changes are not covered here; see [Migration.md](Migration.md) instead.
 
 - Replay recording and playback are now available to packages with a compatible spawner. Opt-in through `ReplaySupport=true` in `ClientDefinitions.ini`. Players turn recording on or off in the Game tab of the Options window. See [INISystem.md](INISystem.md) for the replay settings.
 
+- The client now paces outgoing IRC lines with a model of the IRC server's flood control instead of waiting a fixed `SendSleep` (2.5 seconds) after every line. A short burst of lobby updates, chat lines or replies now goes out at once, and longer runs settle at the rate the server accepts. This is on by default and needs no package changes. Set `[Settings]->UseIRCFloodLimiter=false` in `ClientDefinitions.ini` to go back to the fixed delay. See [INISystem.md](INISystem.md) for the related settings.
+
 - Windows builds that use WinForms support an optional `Resources/ingameicon.ico`. When present, the client uses it as its window icon while a launched game is running, then restores `Resources/clienticon.ico` when the game exits. If the optional icon is missing or cannot be loaded, the client keeps its current icon.
 
 ## 2.13.4

@@ -221,7 +221,44 @@ namespace ClientCore
 
         public string DiscordAppId => clientDefinitionsIni.GetStringValue(SETTINGS, "DiscordAppId", string.Empty);
 
+        /// <summary>
+        /// The fixed delay, in milliseconds, after every IRC line the client sends.
+        /// Only used when <see cref="UseIRCFloodLimiter"/> is false.
+        /// </summary>
         public int SendSleep => clientDefinitionsIni.GetIntValue(SETTINGS, "SendSleep", 2500);
+
+        /// <summary>
+        /// Whether the client paces outgoing IRC lines with a model of the server's
+        /// flood control (a short burst, then the rate the server allows), instead
+        /// of waiting <see cref="SendSleep"/> after every line.
+        /// </summary>
+        public bool UseIRCFloodLimiter => clientDefinitionsIni.GetBooleanValue(SETTINGS, "UseIRCFloodLimiter", true);
+
+        /// <summary>
+        /// How far ahead of the current time, in milliseconds, the estimated server
+        /// flood timer may be before the client stops sending. ircu, which GameSurge
+        /// runs, allows 10000; the default keeps a 2 second safety margin.
+        /// </summary>
+        public int IRCFloodWindowMs => Math.Max(0, clientDefinitionsIni.GetIntValue(SETTINGS, "IRCFloodWindowMs", 8000));
+
+        /// <summary>
+        /// The flood penalty, in milliseconds, the server adds for every line. ircu uses 2000.
+        /// </summary>
+        public int IRCFloodPenaltyMs => Math.Max(0, clientDefinitionsIni.GetIntValue(SETTINGS, "IRCFloodPenaltyMs", 2000));
+
+        /// <summary>
+        /// Every full multiple of this many bytes in a line adds one extra second of
+        /// flood penalty. ircu uses 120. Zero disables the length-based penalty.
+        /// </summary>
+        public int IRCFloodBytesPerExtraSecond => clientDefinitionsIni.GetIntValue(SETTINGS, "IRCFloodBytesPerExtraSecond", 120);
+
+        /// <summary>
+        /// How many bytes the client may send within one second, so that lines sent
+        /// back to back never add up to more than the server accepts in one read.
+        /// ircu disconnects a client with more than 1024 unprocessed bytes; the default
+        /// keeps a 25% margin. Zero disables this check.
+        /// </summary>
+        public int IRCFloodBurstBytes => clientDefinitionsIni.GetIntValue(SETTINGS, "IRCFloodBurstBytes", 768);
 
         public int LoadingScreenCount => clientDefinitionsIni.GetIntValue(SETTINGS, "LoadingScreenCount", 2);
 

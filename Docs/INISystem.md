@@ -874,6 +874,28 @@ ReturnToMainMenuOnMissionLaunch=true ; whether or not client returns to main men
 
 ```ini
 [Settings]
+; How fast the client sends IRC lines (chat, lobby updates, game broadcasts).
+UseIRCFloodLimiter=true          ; boolean, whether to pace outgoing IRC lines with a model of the server's flood control.
+                                 ;          When true, the client sends a short burst of lines at once and then
+                                 ;          settles at the rate the server accepts. When false, the client waits
+                                 ;          SendSleep milliseconds after every line, as older versions did.
+IRCFloodWindowMs=8000            ; integer, how far ahead of the current time (in milliseconds) the estimated server
+                                 ;          flood timer may run before the client stops sending. ircu, which GameSurge
+                                 ;          runs, allows 10000. The default keeps a 2 second safety margin.
+                                 ;          0 sends one line at a time with no burst.
+IRCFloodPenaltyMs=2000           ; integer, the flood penalty (in milliseconds) the server adds for every line. ircu uses 2000.
+IRCFloodBytesPerExtraSecond=120  ; integer, every full multiple of this many bytes in a line adds one extra second of
+                                 ;          penalty. ircu uses 120. 0 disables the length-based penalty.
+IRCFloodBurstBytes=768           ; integer, the most bytes the client sends within one second. ircu disconnects a client
+                                 ;          with more than 1024 unprocessed bytes (its CLIENT_FLOOD default), and lines
+                                 ;          sent back to back can arrive in one read. 0 disables this check.
+SendSleep=2500                   ; integer, the fixed delay (in milliseconds) after every line. Only used when
+                                 ;          UseIRCFloodLimiter=false.
+```
+Only change the flood settings when connecting to an IRC network that uses different flood rules. Setting them more aggressively than the server allows makes the server delay the client's lines, or disconnect the client with "Excess Flood".
+
+```ini
+[Settings]
 CampaignTagSelectorEnabled=false ; turns on the campaign tag selector, showing a window to let users choose which group of missions to play
 ```
 
