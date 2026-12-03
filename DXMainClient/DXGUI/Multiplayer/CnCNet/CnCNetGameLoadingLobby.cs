@@ -887,7 +887,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             sb.Append(";");
             sb.Append(CoopDifficulty);
 
-            broadcastChannel.SendCTCPMessage(sb.ToString(), QueuedMessageType.GAME_BROADCASTING_MESSAGE, QueuedMessagePriority.BACKGROUND);
+            broadcastChannel.SendCTCPMessage(sb.ToString(), QueuedMessageType.SYSTEM_MESSAGE, 20);
         }
 
         public override string GetSwitchName() => "Load Game".L10N("Client:Main:LoadGame");

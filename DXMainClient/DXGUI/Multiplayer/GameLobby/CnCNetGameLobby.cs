@@ -372,10 +372,10 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         private DateTime lastTunnelPingSentAt;
 
         /// <summary>
-        /// Set when the next tunnel ping must be reported even if it has not changed,
-        /// for example because a player joined who has not seen it yet.
+        /// How many of the next tunnel ping results must be reported even if unchanged,
+        /// for example because a player joined who has not seen our ping yet.
         /// </summary>
-        private bool tunnelPingResendNeeded = true;
+        private int tunnelPingResendCount = 1;
 
         /// <summary>
         /// The tunnel is pinged every 20 seconds. Reporting every result costs every
@@ -387,7 +387,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             const int minimumChangeMs = 10;
             TimeSpan maximumInterval = TimeSpan.FromSeconds(60);
 
-            if (tunnelPingResendNeeded || lastSentTunnelPing == null)
+            if (tunnelPingResendCount > 0 || lastSentTunnelPing == null)
                 return true;
 
             int lastPing = lastSentTunnelPing.Value;
@@ -486,7 +486,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
             // This object is reused for every game room, so forget the previous room's report
             lastSentTunnelPing = null;
-            tunnelPingResendNeeded = true;
+            tunnelPingResendCount = 1;
             UpdatePing();
             UpdateDiscordPresence(true);
         }
@@ -503,7 +503,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 channel.SendCTCPMessage("TNLPNG " + ping, QueuedMessageType.TUNNEL_PING_MESSAGE, QueuedMessagePriority.BACKGROUND, true);
                 lastSentTunnelPing = ping;
                 lastTunnelPingSentAt = DateTime.UtcNow;
-                tunnelPingResendNeeded = false;
+                tunnelPingResendCount = Math.Max(0, tunnelPingResendCount - 1);
             }
 
             PlayerInfo pInfo = Players.Find(p => p.Name.Equals(ProgramConstants.PLAYERNAME));
@@ -1075,10 +1075,11 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             PlayerInfo pInfo = new PlayerInfo(e.User.IRCUser.Name);
             Players.Add(pInfo);
 
-            // The new player has not seen our tunnel ping yet. Report it with the next
-            // tunnel ping result rather than right away, so that it arrives after the
-            // host's player list and the new player can match it to us.
-            tunnelPingResendNeeded = true;
+            // The new player has not seen our tunnel ping yet. Report it with the next two
+            // tunnel ping results (every 20 seconds) rather than right away. A report that
+            // reaches the new player before the host's player list is ignored, and sending
+            // it twice makes sure one arrives after the list in practice.
+            tunnelPingResendCount = 2;
 
             while (Players.Count + AIPlayers.Count > MAX_PLAYER_COUNT && AIPlayers.Count > 0)
                 AIPlayers.RemoveAt(AIPlayers.Count - 1);
@@ -2496,7 +2497,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 }
             }
 
-            channel.SendCTCPMessage("STRTD", QueuedMessageType.SYSTEM_MESSAGE, 20);
+            // Same priority as STARTV2/STARTV3, which were queued first, so STRTD can no
+            // longer go out ahead of the start command and hold up the launch
+            channel.SendCTCPMessage("STRTD", QueuedMessageType.SYSTEM_MESSAGE, QueuedMessagePriority.GAME_START);
 
             base.StartGame();
         }
@@ -2841,7 +2844,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             CopyPlayerDataToUI();
 
             // Pings measured against the new tunnel must be reported even if unchanged
-            tunnelPingResendNeeded = true;
+            tunnelPingResendCount = Math.Max(tunnelPingResendCount, 1);
             UpdatePing();
 
             _negotiator.ApplyStaticTunnel(tunnel);
@@ -3236,7 +3239,11 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             sb.Append(";");
             sb.Append(ddDifficulty?.SelectedIndex ?? -1);
 
-            broadcastChannel.SendCTCPMessage(sb.ToString(), QueuedMessageType.GAME_BROADCASTING_MESSAGE, QueuedMessagePriority.BACKGROUND);
+            // A queued periodic broadcast is replaced by the next one instead of piling up.
+            // The final "closed" broadcast must never be replaced, for example by the next
+            // room's broadcast, or the closed room would stay in everyone's game list.
+            QueuedMessageType broadcastType = closed ? QueuedMessageType.SYSTEM_MESSAGE : QueuedMessageType.GAME_BROADCASTING_MESSAGE;
+            broadcastChannel.SendCTCPMessage(sb.ToString(), broadcastType, 20);
         }
 
 

@@ -7,18 +7,23 @@ namespace DTAClient.Online
     /// </summary>
     /// <remarks>
     /// Only some call sites use these names. Values used elsewhere, from highest
-    /// to lowest, are: channel MODE and TOPIC when hosting (50), RETURN and STRTD
-    /// (20), game options GO, player options PO and PEO and GSETTINGS (11), file
-    /// hashes, tunnel changes and negotiation reports (10), JOIN, PART, WHO and map
-    /// sharing (9), and game notifications such as GETREADY (0).
+    /// to lowest, are: channel MODE and TOPIC when hosting (50), RETURN and the
+    /// game-list broadcast (20), game options GO, player options PO and PEO and
+    /// GSETTINGS (11), file hashes, tunnel changes and negotiation reports (10),
+    /// JOIN, PART, WHO and map sharing (9), and game notifications such as
+    /// GETREADY (0).
     /// </remarks>
     public static class QueuedMessagePriority
     {
         /// <summary>
-        /// The message that tells every player to launch the game. Nothing should
-        /// hold it up, including the host's own "game started" notice (STRTD).
+        /// The message that tells every player to launch the game (STARTV2, STARTV3)
+        /// and the host's "game started" notice (STRTD) that follows it. Must stay
+        /// below the lobby updates (11): players launch with their own copy of the
+        /// game options, so any queued GO or PO has to reach them first. STRTD uses
+        /// the same priority and is queued later, so it can no longer go out ahead
+        /// of the start command.
         /// </summary>
-        public const int GAME_START = 30;
+        public const int GAME_START = 10;
 
         /// <summary>
         /// Lines a person typed: channel chat, private messages, dice rolls and
@@ -35,9 +40,8 @@ namespace DTAClient.Online
         public const int PLAYER_REQUEST = 11;
 
         /// <summary>
-        /// Periodic traffic nobody is waiting for: the game-list broadcast and
-        /// tunnel ping reports. A pending one is replaced by the next one, so
-        /// waiting costs nothing.
+        /// Tunnel ping reports, which nobody is waiting for. A pending report is
+        /// replaced by the next one, so waiting costs nothing.
         /// </summary>
         public const int BACKGROUND = 1;
     }
