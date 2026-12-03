@@ -2497,9 +2497,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 }
             }
 
-            // Same priority as STARTV2/STARTV3, which were queued first, so STRTD can no
-            // longer go out ahead of the start command and hold up the launch
-            channel.SendCTCPMessage("STRTD", QueuedMessageType.SYSTEM_MESSAGE, QueuedMessagePriority.GAME_START);
+            channel.SendCTCPMessage("STRTD", QueuedMessageType.SYSTEM_MESSAGE, 20);
 
             base.StartGame();
         }

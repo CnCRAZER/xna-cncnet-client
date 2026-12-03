@@ -16,13 +16,14 @@ namespace DTAClient.Online
     public static class QueuedMessagePriority
     {
         /// <summary>
-        /// The message that tells every player to launch the game (STARTV2, STARTV3)
-        /// and the host's "game started" notice (STRTD) that follows it. Must stay
-        /// below the lobby updates (11): players launch with their own copy of the
-        /// game options, so any queued GO or PO has to reach them first. STRTD uses
-        /// the same priority and is queued later, so it can no longer go out ahead
-        /// of the start command.
+        /// The message that tells every player to launch the game (STARTV2, STARTV3).
+        /// Must stay below the lobby updates (11): players launch with their own copy
+        /// of the game options, so any queued GO or PO has to reach them first.
         /// </summary>
+        /// <remarks>
+        /// The "game started" notice (STRTD) stays at 20, the same as RETURN, so the
+        /// two can never swap places; a swap would leave a player marked as in game.
+        /// </remarks>
         public const int GAME_START = 10;
 
         /// <summary>
