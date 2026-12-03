@@ -3205,8 +3205,31 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         /// <summary>
         /// Lowers the time until the next game broadcasting message.
         /// </summary>
-        private void AccelerateGameBroadcasting() =>
+        private void AccelerateGameBroadcasting()
+        {
             gameBroadcastTimer.Accelerate(TimeSpan.FromSeconds(GAME_BROADCAST_ACCELERATION));
+
+            // A join or leave in a full room also locks or unlocks it, right after
+            // ScheduleGameBroadcastIfChanged has brought the timer forward. Without this,
+            // the two would add up and send a broadcast for nearly every join or leave.
+            TimeSpan untilSpacingAllows = GetTimeUntilBroadcastSpacingAllows();
+            if (gameBroadcastTimer.GetTime() < untilSpacingAllows)
+                gameBroadcastTimer.SetTime(untilSpacingAllows);
+        }
+
+        /// <summary>
+        /// The time until <see cref="GAME_BROADCAST_MIN_SPACING"/> seconds have passed since the
+        /// last broadcast, or zero if they have, or if no broadcast has been sent yet for this game.
+        /// </summary>
+        private TimeSpan GetTimeUntilBroadcastSpacingAllows()
+        {
+            if (lastGameBroadcastSummary == null)
+                return TimeSpan.Zero;
+
+            TimeSpan remaining = lastGameBroadcastTime + TimeSpan.FromSeconds(GAME_BROADCAST_MIN_SPACING) - DateTime.UtcNow;
+
+            return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+        }
 
         private string GetGameBroadcastSummary() =>
             string.Join(",", Players.Select(p => p.Name)) + ";" + (Map?.SHA1 ?? string.Empty) + ";" + (GameMode?.Name ?? string.Empty);
@@ -3229,7 +3252,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             if (GetGameBroadcastSummary() == lastGameBroadcastSummary)
                 return;
 
-            TimeSpan untilSpacingAllows = lastGameBroadcastTime + TimeSpan.FromSeconds(GAME_BROADCAST_MIN_SPACING) - DateTime.UtcNow;
+            TimeSpan untilSpacingAllows = GetTimeUntilBroadcastSpacingAllows();
             TimeSpan delay = TimeSpan.FromSeconds(GAME_BROADCAST_CHANGE_DELAY);
 
             if (untilSpacingAllows > delay)
