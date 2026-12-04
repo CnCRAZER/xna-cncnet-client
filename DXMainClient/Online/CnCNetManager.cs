@@ -497,6 +497,9 @@ namespace DTAClient.Online
         {
             disconnect = false;
             MainChannel.AddMessage(new ChatMessage("Connecting to CnCNet...".L10N("Client:Main:ConnectingToCncNet")));
+
+            // The player asked for this connection, so the lobby channels are joined right away.
+            connection.SpreadChannelJoins = false;
             connection.ConnectAsync();
         }
 
@@ -612,6 +615,8 @@ namespace DTAClient.Online
 
             MainChannel.AddMessage(new ChatMessage("Attempting to reconnect to CnCNet...".L10N("Client:Main:ReconnectingCncNet")));
 
+            // Other clients are likely to reconnect at the same moment, so spread out the channel joins.
+            connection.SpreadChannelJoins = true;
             connection.ConnectAsync();
         }
 
@@ -998,6 +1003,10 @@ namespace DTAClient.Online
             channels.ForEach(ch => ch.AddMessage(new ChatMessage(message)));
 
             WelcomeMessageReceived?.Invoke(this, new ServerMessageEventArgs(message));
+
+            // The handlers above have queued the lobby channel joins. Anything the player
+            // joins or leaves from here on is their own action and needs no random wait.
+            connection.SpreadChannelJoins = false;
         }
 
         public void OnWhoReplyReceived(string ident, string hostName, string userName, string extraInfo)

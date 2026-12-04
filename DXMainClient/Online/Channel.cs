@@ -391,8 +391,9 @@ namespace DTAClient.Online
 
         public void Join()
         {
-            // Wait a random amount of time before joining to prevent join/part floods
-            if (Persistent)
+            // After an automatic reconnect, wait a random amount of time before joining
+            // to prevent join/part floods. See Connection.SpreadChannelJoins.
+            if (Persistent && connection.SpreadChannelJoins)
             {
                 int rn = connection.Rng.Next(1, 10000);
 
@@ -417,8 +418,9 @@ namespace DTAClient.Online
 
         public void Leave()
         {
-            // Wait a random amount of time before joining to prevent join/part floods
-            if (Persistent)
+            // After an automatic reconnect, wait a random amount of time before leaving
+            // to prevent join/part floods. See Connection.SpreadChannelJoins.
+            if (Persistent && connection.SpreadChannelJoins)
             {
                 int rn = connection.Rng.Next(1, 10000);
                 connection.QueueMessage(QueuedMessageType.SYSTEM_MESSAGE, 9, rn, "PART " + ChannelName);

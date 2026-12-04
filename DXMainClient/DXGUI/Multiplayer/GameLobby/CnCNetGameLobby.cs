@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 
 using ClientCore;
 using ClientCore.Extensions;
@@ -196,7 +197,27 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
         private bool isCustomPassword = false;
 
+        /// <summary>
+        /// The hash of our game files, or null while it is still being calculated
+        /// in the background after joining or hosting a game.
+        /// </summary>
         private string gameFilesHash;
+
+        /// <summary>
+        /// Counts the game rooms entered. A background task started for one room
+        /// compares it to find out that the room has been left in the meantime.
+        /// </summary>
+        private int gameRoomSerial;
+
+        /// <summary>
+        /// Set while the host waits for a V2 tunnel server to answer the request for player ports.
+        /// </summary>
+        private bool v2TunnelPortRequestPending;
+
+        /// <summary>
+        /// File hashes that players reported to us as the host before our own hash was ready.
+        /// </summary>
+        private readonly List<(string Sender, string FilesHash)> pendingPlayerFileHashes = new List<(string Sender, string FilesHash)>();
 
         /// <summary>
         /// On non-host clients: tracks map SHA1s for which the host has already communicated
@@ -466,6 +487,73 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
         private void GameHostInactiveChecker_CloseEvent(object sender, EventArgs e) => LeaveGameLobby();
 
+        /// <summary>
+        /// Calculates the hash of our game files on a background thread and reports it
+        /// to the host when it is ready.
+        /// </summary>
+        /// <remarks>
+        /// Hashing reads the game executable, the client binaries and the game's INI files.
+        /// It used to run on the UI thread, which froze the client for a moment every time
+        /// a game room was joined or hosted. What is sent is unchanged; a non-host player's
+        /// FHSH message just leaves when the hash is ready instead of right away.
+        /// </remarks>
+        private void StartGameFilesHashCalculation()
+        {
+            gameFilesHash = null;
+            pendingPlayerFileHashes.Clear();
+
+            int serial = ++gameRoomSerial;
+
+            RunOnBackgroundThread(() =>
+            {
+                string hash;
+
+                try
+                {
+                    FileHashCalculator fhc = new FileHashCalculator();
+                    fhc.CalculateHashes();
+                    hash = fhc.GetCompleteHash();
+                }
+                catch (Exception ex)
+                {
+                    // Report an empty hash rather than none, so that the host still hears from us.
+                    Logger.Log("Calculating the game files hash failed: " + ex);
+                    hash = string.Empty;
+                }
+
+                WindowManager.AddCallback(new Action<int, string>(OnGameFilesHashCalculated), serial, hash);
+            });
+        }
+
+        /// <summary>
+        /// Runs work on a thread of its own instead of the shared thread pool. The tunnel ping
+        /// tasks can keep every pool thread busy for seconds, and work queued behind them
+        /// (measured: the file hash after joining a room) then waits that long to start.
+        /// </summary>
+        private static void RunOnBackgroundThread(Action action)
+            => new Thread(() => action()) { IsBackground = true }.Start();
+
+        private void OnGameFilesHashCalculated(int serial, string hash)
+        {
+            // The room was left (and maybe another one joined) while the hash was being calculated
+            if (serial != gameRoomSerial || channel == null)
+                return;
+
+            gameFilesHash = hash;
+
+            if (!IsHost)
+            {
+                channel.SendCTCPMessage("FHSH " + gameFilesHash, QueuedMessageType.SYSTEM_MESSAGE, 10);
+                return;
+            }
+
+            var reportedHashes = new List<(string Sender, string FilesHash)>(pendingPlayerFileHashes);
+            pendingPlayerFileHashes.Clear();
+
+            foreach (var (sender, filesHash) in reportedHashes)
+                CompareFilesHashWithPlayer(sender, filesHash);
+        }
+
         public void StartInactiveCheck()
         {
             if (isCustomPassword)
@@ -478,10 +566,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
         public void OnJoined()
         {
-            FileHashCalculator fhc = new FileHashCalculator();
-            fhc.CalculateHashes();
-
-            gameFilesHash = fhc.GetCompleteHash();
+            StartGameFilesHashCalculation();
 
             if (IsHost)
             {
@@ -499,10 +584,6 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 gameBroadcastTimer.Enabled = true;
                 gameBroadcastTimer.Start();
                 gameBroadcastTimer.SetTime(TimeSpan.FromSeconds(INITIAL_GAME_BROADCAST_DELAY));
-            }
-            else
-            {
-                channel.SendCTCPMessage("FHSH " + gameFilesHash, QueuedMessageType.SYSTEM_MESSAGE, 10);
             }
 
             TopBar.AddPrimarySwitchable(this);
@@ -910,6 +991,11 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         {
             base.Clear();
 
+            // Makes a hash calculation that is still running for this room drop its result
+            gameRoomSerial++;
+            pendingPlayerFileHashes.Clear();
+            v2TunnelPortRequestPending = false;
+
             _negotiator.ClearAll();
             _allNegotiationsCompleteMessageShown = false;
             tunnelErrorMode = false;
@@ -1271,20 +1357,30 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 // V3 tunnels register on the fly
                 if (tunnelHandler.CurrentTunnel?.Version == 2)
                 {
+                    // The answer of an earlier click on Launch Game is still on its way
+                    if (v2TunnelPortRequestPending)
+                        return;
+
                     AddNotice("Contacting V2 tunnel server...".L10N("Client:Main:ConnectingTunnelV2"));
 
-                    List<int> playerPorts = tunnelHandler.CurrentTunnel.GetPlayerPortInfo(Players.Count);
+                    // The request is a web request with a timeout of 10 seconds. It used to run
+                    // here on the UI thread and froze the client until the tunnel server answered.
+                    // The launch continues from FinishV2TunnelLaunch.
+                    v2TunnelPortRequestPending = true;
 
-                    if (playerPorts.Count < Players.Count)
+                    int serial = gameRoomSerial;
+                    CnCNetTunnel tunnel = tunnelHandler.CurrentTunnel;
+                    int playerCount = Players.Count;
+                    string playerNames = GetPlayerNamesString();
+
+                    RunOnBackgroundThread(() =>
                     {
-                        ShowTunnelSelectionWindow(("An error occured while contacting " +
-                            "the CnCNet tunnel server.\nTry picking a different tunnel server:").L10N("Client:Main:ConnectTunnelError1"));
-                        AddNotice(("An error occured while contacting the specified CnCNet " +
-                            "tunnel server. Please try using a different tunnel server").L10N("Client:Main:ConnectTunnelError2") + " ", ERROR_MESSAGE_COLOR);
-                        return;
-                    }
+                        List<int> playerPorts = tunnel.GetPlayerPortInfo(playerCount);
+                        WindowManager.AddCallback(new Action<int, CnCNetTunnel, string, List<int>>(FinishV2TunnelLaunch),
+                            serial, tunnel, playerNames, playerPorts);
+                    });
 
-                    SendStartV2ToPlayers(playerPorts);
+                    return;
                 }
                 else if (!_negotiator.TryReserveGamePort())
                 {
@@ -1308,6 +1404,44 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
             cncnetUserData.AddRecentPlayers(Players.Select(p => p.Name), channel.UIName);
 
+            StartGameOrShowError();
+        }
+
+        private string GetPlayerNamesString() => string.Join(",", Players.Select(p => p.Name));
+
+        /// <summary>
+        /// Launch tail for V2 tunnels, run once the tunnel server has answered the request for player ports.
+        /// </summary>
+        private void FinishV2TunnelLaunch(int serial, CnCNetTunnel tunnel, string playerNames, List<int> playerPorts)
+        {
+            // The room was left while the tunnel server was being contacted
+            if (serial != gameRoomSerial)
+                return;
+
+            v2TunnelPortRequestPending = false;
+
+            if (!IsHost)
+                return;
+
+            // The ports were requested for the players and the tunnel as they were at the click
+            if (!tunnel.Equals(tunnelHandler.CurrentTunnel) || GetPlayerNamesString() != playerNames)
+            {
+                AddNotice(("The players or the tunnel server changed while contacting the tunnel server. " +
+                    "Press Launch Game again.").L10N("Client:Main:LaunchInterruptedByChange"), ERROR_MESSAGE_COLOR);
+                return;
+            }
+
+            if (playerPorts.Count < Players.Count)
+            {
+                ShowTunnelSelectionWindow(("An error occured while contacting " +
+                    "the CnCNet tunnel server.\nTry picking a different tunnel server:").L10N("Client:Main:ConnectTunnelError1"));
+                AddNotice(("An error occured while contacting the specified CnCNet " +
+                    "tunnel server. Please try using a different tunnel server").L10N("Client:Main:ConnectTunnelError2") + " ", ERROR_MESSAGE_COLOR);
+                return;
+            }
+
+            SendStartV2ToPlayers(playerPorts);
+            cncnetUserData.AddRecentPlayers(Players.Select(p => p.Name), channel.UIName);
             StartGameOrShowError();
         }
 
@@ -2504,7 +2638,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             FileHashCalculator fhc = new FileHashCalculator();
             fhc.CalculateHashes();
 
-            if (gameFilesHash != fhc.GetCompleteHash())
+            // gameFilesHash is null only if the game starts before the hash from joining the
+            // room is ready. Then there is nothing earlier to compare with.
+            if (gameFilesHash != null && gameFilesHash != fhc.GetCompleteHash())
             {
                 Logger.Log("Game files modified during client session!");
                 channel.SendCTCPMessage(CHEAT_DETECTED_MESSAGE, QueuedMessageType.INSTANT_MESSAGE, 0);
@@ -2701,6 +2837,18 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 pInfo.HashReceived = true;
             CopyPlayerDataToUI();
 
+            if (gameFilesHash == null)
+            {
+                // Our own hash is still being calculated; compare when it is ready
+                pendingPlayerFileHashes.Add((sender, filesHash));
+                return;
+            }
+
+            CompareFilesHashWithPlayer(sender, filesHash);
+        }
+
+        private void CompareFilesHashWithPlayer(string sender, string filesHash)
+        {
             if (filesHash != gameFilesHash)
             {
                 channel.SendCTCPMessage("MM " + sender, QueuedMessageType.GAME_CHEATER_MESSAGE, 10);

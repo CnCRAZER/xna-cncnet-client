@@ -144,6 +144,9 @@ namespace DTAClient.Online
 
         public void CalculateHashes()
         {
+            // Every Logger.Log call opens the log file, and this method logs one line per file.
+            // The lines are collected and written with one call instead.
+            var log = new StringBuilder();
             FileHashes fh = new()
             {
                 ClientDefinitionsHash = CalculateSHA1ForFile(SafePath.CombineFilePath(ProgramConstants.GetBaseResourcePath(), ClientConfiguration.CLIENT_DEFS)),
@@ -163,23 +166,23 @@ namespace DTAClient.Online
                 FHCConfigHash = CalculateSHA1ForFile(SafePath.CombineFilePath(ProgramConstants.BASE_RESOURCE_PATH, CONFIGNAME)),
             };
 
-            Logger.Log($"Hash for {ProgramConstants.BASE_RESOURCE_PATH}\\{ClientConfiguration.CLIENT_DEFS}: {fh.ClientDefinitionsHash}");
-            Logger.Log($"Hash for {ProgramConstants.BASE_RESOURCE_PATH}\\{CONFIGNAME}: {fh.FHCConfigHash}");
-            Logger.Log($"Hash for {ProgramConstants.BASE_RESOURCE_PATH}\\{ClientConfiguration.GAME_OPTIONS}: {fh.GameOptionsHash}");
-            Logger.Log($"Hash for {ProgramConstants.BASE_RESOURCE_PATH}\\clientdx.exe: {fh.ClientDXHash}");
-            Logger.Log($"Hash for {ProgramConstants.BASE_RESOURCE_PATH}\\clientxna.exe: {fh.ClientXNAHash}");
-            Logger.Log($"Hash for {ProgramConstants.BASE_RESOURCE_PATH}\\clientogl.exe: {fh.ClientOGLHash}");
-            Logger.Log($"Hash for ClientDX NET8: {fh.ClientDXNET8Hash}");
-            Logger.Log($"Hash for ClientXNA NET8: {fh.ClientXNANET8Hash}");
-            Logger.Log($"Hash for ClientOGL NET8: {fh.ClientOGLNET8Hash}");
-            Logger.Log($"Hash for ClientUGL NET8: {fh.ClientUGLNET8Hash}");
-            Logger.Log($"Hash for {ClientConfiguration.Instance.MPMapsIniPath}: {fh.MPMapsHash}");
+            log.AppendLine($"Hash for {ProgramConstants.BASE_RESOURCE_PATH}\\{ClientConfiguration.CLIENT_DEFS}: {fh.ClientDefinitionsHash}");
+            log.AppendLine($"Hash for {ProgramConstants.BASE_RESOURCE_PATH}\\{CONFIGNAME}: {fh.FHCConfigHash}");
+            log.AppendLine($"Hash for {ProgramConstants.BASE_RESOURCE_PATH}\\{ClientConfiguration.GAME_OPTIONS}: {fh.GameOptionsHash}");
+            log.AppendLine($"Hash for {ProgramConstants.BASE_RESOURCE_PATH}\\clientdx.exe: {fh.ClientDXHash}");
+            log.AppendLine($"Hash for {ProgramConstants.BASE_RESOURCE_PATH}\\clientxna.exe: {fh.ClientXNAHash}");
+            log.AppendLine($"Hash for {ProgramConstants.BASE_RESOURCE_PATH}\\clientogl.exe: {fh.ClientOGLHash}");
+            log.AppendLine($"Hash for ClientDX NET8: {fh.ClientDXNET8Hash}");
+            log.AppendLine($"Hash for ClientXNA NET8: {fh.ClientXNANET8Hash}");
+            log.AppendLine($"Hash for ClientOGL NET8: {fh.ClientOGLNET8Hash}");
+            log.AppendLine($"Hash for ClientUGL NET8: {fh.ClientUGLNET8Hash}");
+            log.AppendLine($"Hash for {ClientConfiguration.Instance.MPMapsIniPath}: {fh.MPMapsHash}");
 
             if (calculateGameExeHash)
-                Logger.Log($"Hash for {ClientConfiguration.Instance.GetGameExecutableName()}: {fh.GameExeHash}");
+                log.AppendLine($"Hash for {ClientConfiguration.Instance.GetGameExecutableName()}: {fh.GameExeHash}");
 
             if (!string.IsNullOrEmpty(ClientConfiguration.Instance.GameLauncherExecutableName))
-                Logger.Log($"Hash for {ClientConfiguration.Instance.GameLauncherExecutableName}: {fh.LauncherExeHash}");
+                log.AppendLine($"Hash for {ClientConfiguration.Instance.GameLauncherExecutableName}: {fh.LauncherExeHash}");
 
             foreach (TrackedFile tracked in EnumerateTrackedFiles())
             {
@@ -187,7 +190,7 @@ namespace DTAClient.Online
                 if (!string.IsNullOrEmpty(hash))
                 {
                     StoreTrackedFileHash(tracked.FullPath, hash);
-                    Logger.Log($"Hash for {tracked.RelativePath}: {hash}");
+                    log.AppendLine($"Hash for {tracked.RelativePath}: {hash}");
                 }
             }
 
@@ -208,13 +211,14 @@ namespace DTAClient.Online
 
                         string hash = fh.AddHashForFileIfExists(fileRelativePath, fileFullPath);
                         if (!string.IsNullOrEmpty(hash))
-                            Logger.Log($"Hash for {fileRelativePath}: {hash}");
+                            log.AppendLine($"Hash for {fileRelativePath}: {hash}");
                     }
                 }
             }
 
             finalHash = fh.GetFinalHash();
-            Logger.Log($"Complete hash: {finalHash}");
+            log.Append($"Complete hash: {finalHash}");
+            Logger.Log(log.ToString());
         }
 
         public string GetCompleteHash() => finalHash;
@@ -266,7 +270,11 @@ namespace DTAClient.Online
         {
             FileInfo file = SafePath.GetFile(fullPath);
 
-            if (file.Exists)
+            if (!file.Exists)
+                return;
+
+            // CalculateHashes can run on a background thread
+            lock (trackedFileHashes)
                 trackedFileHashes[fullPath] = new CachedFileHash(file, hash);
         }
 
@@ -281,8 +289,11 @@ namespace DTAClient.Online
             if (!file.Exists)
                 return string.Empty;
 
-            if (trackedFileHashes.TryGetValue(fullPath, out CachedFileHash cached) && cached.Matches(file))
-                return cached.Hash;
+            lock (trackedFileHashes)
+            {
+                if (trackedFileHashes.TryGetValue(fullPath, out CachedFileHash cached) && cached.Matches(file))
+                    return cached.Hash;
+            }
 
             string hash = CalculateSHA1ForFile(fullPath);
 

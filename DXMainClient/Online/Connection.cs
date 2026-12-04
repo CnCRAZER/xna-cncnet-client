@@ -36,6 +36,18 @@ namespace DTAClient.Online
 
         public Random Rng;
 
+        /// <summary>
+        /// Set while the current connection comes from an automatic reconnect. Joins and parts of
+        /// persistent channels then wait a random time (see <see cref="Channel.Join"/>).
+        /// </summary>
+        /// <remarks>
+        /// After a server split or outage every client reconnects at the same moment, and the
+        /// random wait keeps them from all joining the lobby channels in the same second.
+        /// A player who logs in or switches channels themselves is on their own, so there is
+        /// nothing to spread out, and waiting up to 10 seconds only keeps the lobby empty.
+        /// </remarks>
+        public bool SpreadChannelJoins { get; set; }
+
         private static IList<Server> _servers = null;
         /// <summary>
         /// The list of CnCNet / GameSurge IRC servers to connect to.
