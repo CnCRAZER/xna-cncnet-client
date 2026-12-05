@@ -1262,6 +1262,33 @@ namespace DTAClient.Online
         }
 
         /// <summary>
+        /// Checks whether a message of one of the given types is waiting in the send queue.
+        /// </summary>
+        /// <param name="messageTypes">The message types to look for.</param>
+        /// <returns>True if at least one such message is queued.</returns>
+        public bool IsAnyMessageQueued(params QueuedMessageType[] messageTypes)
+        {
+            lock (messageQueueLocker)
+            {
+                return MessageQueue.Exists(m => Array.IndexOf(messageTypes, m.MessageType) > -1);
+            }
+        }
+
+        /// <summary>
+        /// Removes every queued message that has exactly the given command text.
+        /// A message that the send thread has already taken from the queue is not affected.
+        /// </summary>
+        /// <param name="command">The command text of the messages to remove.</param>
+        /// <returns>True if at least one message was removed.</returns>
+        public bool RemoveQueuedMessages(string command)
+        {
+            lock (messageQueueLocker)
+            {
+                return MessageQueue.RemoveAll(m => m.Command == command) > 0;
+            }
+        }
+
+        /// <summary>
         /// Adds a "special" message to the send queue that replaces
         /// previous messages of the same type in the queue.
         /// </summary>

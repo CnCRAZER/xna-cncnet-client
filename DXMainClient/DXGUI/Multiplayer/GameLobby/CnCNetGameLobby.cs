@@ -57,6 +57,45 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         /// </summary>
         private const double GAME_BROADCAST_MIN_SPACING = 15.0;
 
+        /// <summary>
+        /// The least number of seconds between two broadcasts when the second one tells the game
+        /// list that the room became joinable or stopped being joinable (locked, unlocked, full,
+        /// a slot freed). Other players act on that, so it may go out sooner than
+        /// <see cref="GAME_BROADCAST_MIN_SPACING"/> allows, but only once per that many seconds.
+        /// A broadcast costs about 4 to 5 seconds of flood allowance; after this many seconds
+        /// the previous one has been paid off.
+        /// </summary>
+        private const double GAME_BROADCAST_JOINABLE_CHANGE_SPACING = 5.0;
+
+        /// <summary>
+        /// A broadcast that is due while the room's own state (game options, players) is still
+        /// waiting in the send queue is put off, so that players inside the room are served
+        /// first. It is put off no longer than until this many seconds have passed since the
+        /// last broadcast. Other clients drop a game from their list about 35 seconds after its
+        /// last broadcast, and the regular broadcast every <see cref="GAME_BROADCAST_INTERVAL"/>
+        /// seconds is never put off.
+        /// </summary>
+        private const double GAME_BROADCAST_HOLD_LIMIT = 25.0;
+
+        /// <summary>
+        /// Seconds between two checks of whether a broadcast that was put off can go out.
+        /// </summary>
+        private const double GAME_BROADCAST_HOLD_RECHECK = 1.0;
+
+        /// <summary>
+        /// The priority of the automatic room lock when the room fills up. It is below the
+        /// room state messages GO, PO and PEO (priority 11), so the player who filled the
+        /// room gets the room state first.
+        /// </summary>
+        private const int AUTOMATIC_LOCK_PRIORITY = 10;
+
+        /// <summary>
+        /// The priority of a lock or unlock that goes through the send queue only to keep its
+        /// place after an earlier queued one. It is above the game broadcast (20), so the game
+        /// list is not told about a free slot before the server has unlocked the room.
+        /// </summary>
+        private const int ORDERED_LOCK_PRIORITY = 50;
+
         private static readonly Color ERROR_MESSAGE_COLOR = Color.Yellow;
 
         private const string MAP_SHARING_FAIL_MESSAGE = "MAPFAIL";
@@ -184,6 +223,29 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         private string lastGameBroadcastSummary;
 
         private DateTime lastGameBroadcastTime = DateTime.MinValue;
+
+        /// <summary>
+        /// Whether the last game broadcast showed the room as joinable (not locked and not full).
+        /// </summary>
+        private bool lastGameBroadcastJoinable;
+
+        /// <summary>
+        /// When a broadcast last went out sooner than <see cref="GAME_BROADCAST_MIN_SPACING"/>
+        /// after the one before it.
+        /// </summary>
+        private DateTime lastEarlyGameBroadcastTime = DateTime.MinValue;
+
+        /// <summary>
+        /// Set once a lock of this room went through the send queue instead of being sent at
+        /// once. From then on every lock and unlock of the room goes through the queue, so
+        /// that they reach the server in the order they were made.
+        /// </summary>
+        private bool lockChangesUseQueue;
+
+        /// <summary>
+        /// How long to wait before a game broadcast that was put off is looked at again.
+        /// </summary>
+        private TimeSpan heldGameBroadcastRecheck;
 
         private int playerLimit;
 
@@ -342,7 +404,57 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
         private void BtnChangeTunnel_LeftClick(object sender, EventArgs e) => ShowTunnelSelectionWindow("Select tunnel server:".L10N("Client:Main:SelectTunnelServer"));
 
-        private void GameBroadcastTimer_TimeElapsed(object sender, EventArgs e) => BroadcastGame();
+        private void GameBroadcastTimer_TimeElapsed(object sender, EventArgs e)
+        {
+            // The room became joinable and then not joinable again (or the other way round)
+            // before the early broadcast for it went out. There is nothing urgent left to
+            // tell, so the usual spacing applies again.
+            if (lastGameBroadcastSummary != null && IsGameJoinable() == lastGameBroadcastJoinable &&
+                GetTimeUntilBroadcastSpacingAllows() > TimeSpan.Zero)
+            {
+                heldGameBroadcastRecheck = GetTimeUntilBroadcastSpacingAllows();
+                WindowManager.AddCallback(new Action(RecheckHeldGameBroadcast), null);
+                return;
+            }
+
+            if (ShouldHoldGameBroadcast())
+            {
+                // The timer restarts with its full interval right after this handler returns,
+                // so the shorter time has to be set once the handler is done.
+                heldGameBroadcastRecheck = TimeSpan.FromSeconds(GAME_BROADCAST_HOLD_RECHECK);
+                WindowManager.AddCallback(new Action(RecheckHeldGameBroadcast), null);
+                return;
+            }
+
+            BroadcastGame();
+        }
+
+        /// <summary>
+        /// Whether a game broadcast that is due now should wait, because the room's own state
+        /// is still waiting in the send queue. See <see cref="GAME_BROADCAST_HOLD_LIMIT"/>.
+        /// </summary>
+        private bool ShouldHoldGameBroadcast()
+        {
+            if (!IsHost || lastGameBroadcastSummary == null)
+                return false;
+
+            if ((DateTime.UtcNow - lastGameBroadcastTime).TotalSeconds >= GAME_BROADCAST_HOLD_LIMIT)
+                return false;
+
+            return connectionManager.IsAnyMessageQueued(
+                QueuedMessageType.GAME_SETTINGS_MESSAGE,
+                QueuedMessageType.GAME_PLAYERS_MESSAGE,
+                QueuedMessageType.GAME_PLAYERS_EXTRA_MESSAGE);
+        }
+
+        private void RecheckHeldGameBroadcast()
+        {
+            if (!IsHost || !gameBroadcastTimer.Enabled)
+                return;
+
+            if (gameBroadcastTimer.GetTime() > heldGameBroadcastRecheck)
+                gameBroadcastTimer.SetTime(heldGameBroadcastRecheck);
+        }
 
         public void SetUp(Channel channel, bool isHost, int playerLimit,
             CnCNetTunnel tunnel, string hostName, bool isCustomPassword,
@@ -581,6 +693,8 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                     QueuedMessageType.SYSTEM_MESSAGE, 50));
 
                 lastGameBroadcastSummary = null;
+                lastEarlyGameBroadcastTime = DateTime.MinValue;
+                lockChangesUseQueue = false;
                 gameBroadcastTimer.Enabled = true;
                 gameBroadcastTimer.Start();
                 gameBroadcastTimer.SetTime(TimeSpan.FromSeconds(INITIAL_GAME_BROADCAST_DELAY));
@@ -1224,7 +1338,12 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 if (Players.Count >= playerLimit)
                 {
                     AddNotice("Player limit reached. The game room has been locked.".L10N("Client:Main:GameRoomNumberLimitReached"));
-                    LockGame();
+
+                    // The server already keeps further players out through the room's player
+                    // limit, so this lock can wait until the new player has the room state.
+                    // A room that the host has locked already needs no second lock.
+                    if (!Locked)
+                        LockGame(true);
                 }
             }
 
@@ -1263,6 +1382,11 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
         private void Channel_ChannelModesChanged(object sender, ChannelModeEventArgs e)
         {
+            // The host has applied its own lock or unlock already. The server's echo of it can
+            // arrive after the host has changed the lock again, and must not undo that.
+            if (IsHost && e.UserName == ProgramConstants.PLAYERNAME)
+                return;
+
             if (e.ModeString == "+i")
             {
                 if (Players.Count >= playerLimit)
@@ -2893,10 +3017,38 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             }
         }
 
-        protected override void LockGame()
+        protected override void LockGame() => LockGame(false);
+
+        /// <summary>
+        /// Locks the game room.
+        /// </summary>
+        /// <param name="queued">If true, the lock is sent through the send queue behind the
+        /// room state messages instead of at once.</param>
+        private void LockGame(bool queued)
         {
-            connectionManager.SendCustomMessage(new QueuedMessage(
-                string.Format("MODE {0} +i", channel.ChannelName), QueuedMessageType.INSTANT_MESSAGE, -1));
+            string lockCommand = string.Format("MODE {0} +i", channel.ChannelName);
+            string unlockCommand = string.Format("MODE {0} -i", channel.ChannelName);
+
+            if (queued || lockChangesUseQueue)
+            {
+                lockChangesUseQueue = true;
+
+                // An unlock that is still waiting in the queue never reached the server, so the
+                // room is still locked there and taking the unlock back is all that is needed.
+                // Otherwise the send thread may be writing the unlock right now, and the lock
+                // goes through the same queue to arrive after it, never before it.
+                if (!connectionManager.RemoveQueuedMessages(unlockCommand))
+                {
+                    connectionManager.RemoveQueuedMessages(lockCommand);
+                    connectionManager.SendCustomMessage(new QueuedMessage(lockCommand,
+                        QueuedMessageType.SYSTEM_MESSAGE, queued ? AUTOMATIC_LOCK_PRIORITY : ORDERED_LOCK_PRIORITY));
+                }
+            }
+            else
+            {
+                connectionManager.SendCustomMessage(new QueuedMessage(
+                    lockCommand, QueuedMessageType.INSTANT_MESSAGE, -1));
+            }
 
             Locked = true;
             btnLockGame.Text = "Unlock Game".L10N("Client:Main:UnlockGame");
@@ -2905,8 +3057,26 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
         protected override void UnlockGame(bool announce)
         {
-            connectionManager.SendCustomMessage(new QueuedMessage(
-                string.Format("MODE {0} -i", channel.ChannelName), QueuedMessageType.INSTANT_MESSAGE, -1));
+            string lockCommand = string.Format("MODE {0} +i", channel.ChannelName);
+            string unlockCommand = string.Format("MODE {0} -i", channel.ChannelName);
+
+            if (lockChangesUseQueue)
+            {
+                // The same in the other direction: a lock that is still waiting in the queue
+                // never reached the server, so no unlock is needed. Otherwise the unlock
+                // follows the lock through the queue.
+                if (!connectionManager.RemoveQueuedMessages(lockCommand))
+                {
+                    connectionManager.RemoveQueuedMessages(unlockCommand);
+                    connectionManager.SendCustomMessage(new QueuedMessage(
+                        unlockCommand, QueuedMessageType.SYSTEM_MESSAGE, ORDERED_LOCK_PRIORITY));
+                }
+            }
+            else
+            {
+                connectionManager.SendCustomMessage(new QueuedMessage(
+                    unlockCommand, QueuedMessageType.INSTANT_MESSAGE, -1));
+            }
 
             Locked = false;
             if (announce)
@@ -3363,6 +3533,48 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             TimeSpan untilSpacingAllows = GetTimeUntilBroadcastSpacingAllows();
             if (gameBroadcastTimer.GetTime() < untilSpacingAllows)
                 gameBroadcastTimer.SetTime(untilSpacingAllows);
+
+            ScheduleGameBroadcastIfJoinableChanged();
+        }
+
+        /// <summary>
+        /// Whether other players can join the room: it is not locked and not full.
+        /// </summary>
+        private bool IsGameJoinable() => !Locked && Players.Count < playerLimit;
+
+        /// <summary>
+        /// Brings the next game broadcast forward when the room became joinable or stopped
+        /// being joinable since the last broadcast.
+        /// </summary>
+        /// <remarks>
+        /// With only <see cref="GAME_BROADCAST_MIN_SPACING"/>, a freed slot or a full room
+        /// reached the game list up to 15 seconds late. One such broadcast per
+        /// <see cref="GAME_BROADCAST_MIN_SPACING"/> seconds may go out as soon as
+        /// <see cref="GAME_BROADCAST_JOINABLE_CHANGE_SPACING"/> seconds after the last broadcast.
+        /// </remarks>
+        private void ScheduleGameBroadcastIfJoinableChanged()
+        {
+            if (!IsHost || !gameBroadcastTimer.Enabled || lastGameBroadcastSummary == null)
+                return;
+
+            if (IsGameJoinable() == lastGameBroadcastJoinable)
+                return;
+
+            DateTime now = DateTime.UtcNow;
+
+            // Once the early broadcast of this period is used up, the usual spacing applies
+            bool earlyBroadcastUsed = (now - lastEarlyGameBroadcastTime).TotalSeconds < GAME_BROADCAST_MIN_SPACING;
+
+            TimeSpan delay = earlyBroadcastUsed
+                ? GetTimeUntilBroadcastSpacingAllows()
+                : lastGameBroadcastTime + TimeSpan.FromSeconds(GAME_BROADCAST_JOINABLE_CHANGE_SPACING) - now;
+            TimeSpan changeDelay = TimeSpan.FromSeconds(GAME_BROADCAST_CHANGE_DELAY);
+
+            if (delay < changeDelay)
+                delay = changeDelay;
+
+            if (gameBroadcastTimer.GetTime() > delay)
+                gameBroadcastTimer.SetTime(delay);
         }
 
         /// <summary>
@@ -3477,8 +3689,14 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             QueuedMessageType broadcastType = closed ? QueuedMessageType.SYSTEM_MESSAGE : QueuedMessageType.GAME_BROADCASTING_MESSAGE;
             broadcastChannel.SendCTCPMessage(sb.ToString(), broadcastType, 20);
 
+            DateTime now = DateTime.UtcNow;
+
+            if (lastGameBroadcastSummary != null && (now - lastGameBroadcastTime).TotalSeconds < GAME_BROADCAST_MIN_SPACING)
+                lastEarlyGameBroadcastTime = now;
+
             lastGameBroadcastSummary = GetGameBroadcastSummary();
-            lastGameBroadcastTime = DateTime.UtcNow;
+            lastGameBroadcastTime = now;
+            lastGameBroadcastJoinable = IsGameJoinable();
         }
 
 

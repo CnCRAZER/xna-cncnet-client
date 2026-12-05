@@ -202,6 +202,17 @@ namespace DTAClient.Online
             connection.QueueMessage(qm);
         }
 
+        /// <summary>
+        /// Checks whether a message of one of the given types is waiting to be sent.
+        /// </summary>
+        public bool IsAnyMessageQueued(params QueuedMessageType[] messageTypes) => connection.IsAnyMessageQueued(messageTypes);
+
+        /// <summary>
+        /// Removes every queued message with exactly the given command text.
+        /// </summary>
+        /// <returns>True if at least one message was removed.</returns>
+        public bool RemoveQueuedMessages(string command) => connection.RemoveQueuedMessages(command);
+
         public void SendWhoIsMessage(string nick)
         {
             SendCustomMessage(new QueuedMessage($"WHOIS {nick}", QueuedMessageType.WHOIS_MESSAGE, 0));
