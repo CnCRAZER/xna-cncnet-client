@@ -1241,6 +1241,7 @@ namespace DTAClient.Online
                     case QueuedMessageType.GAME_CHEATER_MESSAGE:
                     case QueuedMessageType.GAME_NEGOTIATION_MESSAGE:
                     case QueuedMessageType.GAME_LOBBY_SETTINGS_MESSAGE:
+                    case QueuedMessageType.GAME_ROOM_STATE_MESSAGE:
                         AddSpecialQueuedMessage(qm);
                         break;
                     case QueuedMessageType.INSTANT_MESSAGE:
@@ -1271,6 +1272,19 @@ namespace DTAClient.Online
             lock (messageQueueLocker)
             {
                 return MessageQueue.Exists(m => Array.IndexOf(messageTypes, m.MessageType) > -1);
+            }
+        }
+
+        /// <summary>
+        /// Removes every queued message of the given type.
+        /// </summary>
+        /// <param name="messageType">The type of the messages to remove.</param>
+        /// <returns>True if at least one message was removed.</returns>
+        public bool RemoveQueuedMessagesOfType(QueuedMessageType messageType)
+        {
+            lock (messageQueueLocker)
+            {
+                return MessageQueue.RemoveAll(m => m.MessageType == messageType) > 0;
             }
         }
 

@@ -40,5 +40,12 @@
         /// get one notice instead of one each.
         /// </summary>
         MAP_SHARING_DOWNLOAD_MESSAGE,
+
+        /// <summary>
+        /// The host's compact room state message (XRS), which carries the game options,
+        /// player options and extra player options in one line. A queued one is replaced
+        /// by a newer one.
+        /// </summary>
+        GAME_ROOM_STATE_MESSAGE,
     }
 }

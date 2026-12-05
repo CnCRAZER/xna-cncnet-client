@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -96,6 +97,44 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         /// </summary>
         private const int ORDERED_LOCK_PRIORITY = 50;
 
+        /// <summary>
+        /// A player's notice to the host that its client understands the compact room state
+        /// message. Older clients do not send it, and an older host ignores it.
+        /// </summary>
+        /// <remarks>
+        /// Older clients match commands by how they begin, so the names of new commands must
+        /// not begin with the name of an existing one (PO, GO, R and so on).
+        /// </remarks>
+        private const string COMPACT_STATE_CAPABILITY_MESSAGE = "XRC";
+
+        /// <summary>
+        /// The compact room state message: the game options, player options and extra player
+        /// options in one line, shortened by <see cref="RoomStateCodec"/>. The host sends it
+        /// instead of GO, PO and PEO when every player in the room has announced support.
+        /// </summary>
+        private const string COMPACT_STATE_MESSAGE = "XRS";
+
+        private const int COMPACT_STATE_VERSION = 1;
+
+        /// <summary>
+        /// How long the host waits for a new player's <see cref="COMPACT_STATE_CAPABILITY_MESSAGE"/>
+        /// before it sends the room state the old way. The notice is the first thing a new
+        /// client sends after joining, so it arrives one trip to the server after the join.
+        /// The wait only applies when everyone else in the room supports the compact message.
+        /// </summary>
+        private const double COMPACT_STATE_CAPABILITY_WAIT = 0.6;
+
+        /// <summary>
+        /// A compact room state message longer than this is sent as separate messages instead.
+        /// The server adds the sender's address and cuts lines at 512 bytes.
+        /// </summary>
+        private const int COMPACT_STATE_MAX_LENGTH = 380;
+
+        private const int ROOM_STATE_PART_COUNT = 3;
+        private const int ROOM_STATE_GAME_OPTIONS = 0;
+        private const int ROOM_STATE_PLAYER_OPTIONS = 1;
+        private const int ROOM_STATE_PLAYER_EXTRA_OPTIONS = 2;
+
         private static readonly Color ERROR_MESSAGE_COLOR = Color.Yellow;
 
         private const string MAP_SHARING_FAIL_MESSAGE = "MAPFAIL";
@@ -162,7 +201,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 new StringCommandHandler(TunnelNegotiationCommands.ChangeTunnelServer, HandleTunnelServerChangeMessage),
                 new StringCommandHandler(TunnelNegotiationCommands.NegotiationReport, HandleNegotiationReportMessage),
                 new StringCommandHandler(TunnelNegotiationCommands.RenegotiateAll, HandleRenegotiateAll),
-                new StringCommandHandler("GSETTINGS", ApplyGameLobbySettings)
+                new StringCommandHandler("GSETTINGS", ApplyGameLobbySettings),
+                new StringCommandHandler(COMPACT_STATE_CAPABILITY_MESSAGE, HandleCompactStateCapability),
+                new StringCommandHandler(COMPACT_STATE_MESSAGE, ApplyCompactRoomState)
             };
 
             MapSharer.MapDownloadFailed += MapSharer_MapDownloadFailed;
@@ -241,6 +282,33 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         /// that they reach the server in the order they were made.
         /// </summary>
         private bool lockChangesUseQueue;
+
+        /// <summary>
+        /// The players whose clients have announced that they understand the compact room
+        /// state message. Kept by the host only.
+        /// </summary>
+        private readonly HashSet<string> compactStateCapablePlayers = new HashSet<string>();
+
+        /// <summary>
+        /// Players who joined and have not been sent the room state yet, because the host is
+        /// waiting to learn whether their client understands the compact message, with the
+        /// time until which the host waits for each.
+        /// </summary>
+        private readonly Dictionary<string, DateTime> playersAwaitingRoomState = new Dictionary<string, DateTime>();
+
+        /// <summary>
+        /// The parts of the room state that changed and wait to go out in one compact message
+        /// at the start of the next frame. A part that did not change is null.
+        /// </summary>
+        private readonly string[] pendingRoomStateParts = new string[ROOM_STATE_PART_COUNT];
+
+        /// <summary>
+        /// The parts that the last compact message handed to the send queue carried. If that
+        /// message is still waiting there, the next one replaces it and has to carry them too.
+        /// </summary>
+        private readonly string[] queuedRoomStateParts = new string[ROOM_STATE_PART_COUNT];
+
+        private bool roomStateFlushScheduled;
 
         /// <summary>
         /// How long to wait before a game broadcast that was put off is looked at again.
@@ -441,7 +509,11 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             if ((DateTime.UtcNow - lastGameBroadcastTime).TotalSeconds >= GAME_BROADCAST_HOLD_LIMIT)
                 return false;
 
+            if (playersAwaitingRoomState.Count > 0)
+                return true;
+
             return connectionManager.IsAnyMessageQueued(
+                QueuedMessageType.GAME_ROOM_STATE_MESSAGE,
                 QueuedMessageType.GAME_SETTINGS_MESSAGE,
                 QueuedMessageType.GAME_PLAYERS_MESSAGE,
                 QueuedMessageType.GAME_PLAYERS_EXTRA_MESSAGE);
@@ -678,6 +750,19 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
         public void OnJoined()
         {
+            compactStateCapablePlayers.Clear();
+            playersAwaitingRoomState.Clear();
+            Array.Clear(pendingRoomStateParts, 0, ROOM_STATE_PART_COUNT);
+            Array.Clear(queuedRoomStateParts, 0, ROOM_STATE_PART_COUNT);
+
+            // The first line a player sends, so that the host has it before it decides in
+            // which form to send the room state. An older host ignores it.
+            if (!IsHost)
+            {
+                channel.SendCTCPMessage(COMPACT_STATE_CAPABILITY_MESSAGE + " " + COMPACT_STATE_VERSION,
+                    QueuedMessageType.SYSTEM_MESSAGE, 20);
+            }
+
             StartGameFilesHashCalculation();
 
             if (IsHost)
@@ -1322,11 +1407,19 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             {
                 if (e.User.IRCUser.Name != ProgramConstants.PLAYERNAME)
                 {
-                    // Changing the map applies forced settings (co-op sides etc.) to the
-                    // new player, and it also sends an options broadcast message
-                    ChangeMap(GameModeMap);
-                    BroadcastPlayerOptions();
-                    BroadcastPlayerExtraOptions();
+                    // If everyone else in the room understands the compact room state message,
+                    // it is worth a short wait to learn whether the new player does too.
+                    // Otherwise the room state goes out the old way at once.
+                    if (CanRoomUseCompactState(pInfo.Name))
+                    {
+                        playersAwaitingRoomState[pInfo.Name] = DateTime.UtcNow.AddSeconds(COMPACT_STATE_CAPABILITY_WAIT);
+                    }
+                    else
+                    {
+                        playersAwaitingRoomState.Clear();
+                        SendRoomStateToNewPlayers();
+                    }
+
                     UpdateDiscordPresence();
                 }
                 else
@@ -1334,20 +1427,282 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                     Players[0].Ready = true;
                     CopyPlayerDataToUI();
                 }
-
-                if (Players.Count >= playerLimit)
-                {
-                    AddNotice("Player limit reached. The game room has been locked.".L10N("Client:Main:GameRoomNumberLimitReached"));
-
-                    // The server already keeps further players out through the room's player
-                    // limit, so this lock can wait until the new player has the room state.
-                    // A room that the host has locked already needs no second lock.
-                    if (!Locked)
-                        LockGame(true);
-                }
             }
 
             _negotiator.StartNegotiationForPlayerName(pInfo.Name);
+        }
+
+        /// <summary>
+        /// Sends the room state to players who have just joined, and locks the room if it is full.
+        /// </summary>
+        private void SendRoomStateToNewPlayers()
+        {
+            // Changing the map applies forced settings (co-op sides etc.) to the
+            // new player, and it also sends an options broadcast message
+            ChangeMap(GameModeMap);
+            BroadcastPlayerOptions();
+            BroadcastPlayerExtraOptions();
+
+            // The new players are waiting, so the compact message does not wait for the next frame
+            if (roomStateFlushScheduled)
+                FlushRoomState();
+
+            if (Players.Count >= playerLimit && !Locked)
+            {
+                AddNotice("Player limit reached. The game room has been locked.".L10N("Client:Main:GameRoomNumberLimitReached"));
+
+                // The server already keeps further players out through the room's player
+                // limit, so this lock can wait until the new player has the room state.
+                LockGame(true);
+            }
+        }
+
+        /// <summary>
+        /// Whether every player in the room except the host, and except the given player,
+        /// has announced support for the compact room state message.
+        /// </summary>
+        private bool CanRoomUseCompactState(string exceptPlayerName = null)
+        {
+            foreach (PlayerInfo pInfo in Players)
+            {
+                if (pInfo.Name == ProgramConstants.PLAYERNAME || pInfo.Name == exceptPlayerName)
+                    continue;
+
+                if (!compactStateCapablePlayers.Contains(pInfo.Name))
+                    return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Handles a player's notice that its client understands the compact room state message.
+        /// </summary>
+        private void HandleCompactStateCapability(string sender, string message)
+        {
+            if (!IsHost || sender == ProgramConstants.PLAYERNAME || Players.Find(p => p.Name == sender) == null)
+                return;
+
+            if (Conversions.IntFromString(message, 0) < COMPACT_STATE_VERSION)
+                return;
+
+            compactStateCapablePlayers.Add(sender);
+
+            if (playersAwaitingRoomState.Remove(sender) && playersAwaitingRoomState.Count == 0)
+                SendRoomStateToNewPlayers();
+        }
+
+        public override void Update(GameTime gameTime)
+        {
+            base.Update(gameTime);
+
+            if (playersAwaitingRoomState.Count == 0)
+                return;
+
+            DateTime now = DateTime.UtcNow;
+
+            foreach (DateTime waitUntil in playersAwaitingRoomState.Values)
+            {
+                if (waitUntil > now)
+                    return;
+            }
+
+            // Nobody is left to wait for: the new players' clients have not announced support
+            playersAwaitingRoomState.Clear();
+
+            if (IsHost && channel != null)
+                SendRoomStateToNewPlayers();
+        }
+
+        /// <summary>
+        /// Sends one part of the room state to the room: as its own message the way older
+        /// clients expect it, or, if every player supports it, as part of a compact room
+        /// state message that goes out at the start of the next frame.
+        /// </summary>
+        /// <param name="part">Which part of the room state this is.</param>
+        /// <param name="command">The name of the part's own message (GO, PO or PEO).</param>
+        /// <param name="parameters">The part's content in the form of its own message.</param>
+        /// <param name="compactParameters">The content as it goes into the compact message.</param>
+        private void SendRoomStatePart(int part, string command, string parameters, string compactParameters)
+        {
+            if (!CanRoomUseCompactState())
+            {
+                // An earlier change of this part may still wait for the next frame. It is out of date now.
+                pendingRoomStateParts[part] = null;
+                SendRoomStatePartAsOwnMessage(part, command + " " + parameters);
+
+                return;
+            }
+
+            pendingRoomStateParts[part] = compactParameters;
+
+            if (!roomStateFlushScheduled)
+            {
+                roomStateFlushScheduled = true;
+                WindowManager.AddCallback(new Action(FlushRoomState), null);
+            }
+        }
+
+        private void SendRoomStatePartAsOwnMessage(int part, string message)
+        {
+            switch (part)
+            {
+                case ROOM_STATE_GAME_OPTIONS:
+                    channel.SendCTCPMessage(message, QueuedMessageType.GAME_SETTINGS_MESSAGE, 11);
+                    break;
+                case ROOM_STATE_PLAYER_OPTIONS:
+                    channel.SendCTCPMessage(message, QueuedMessageType.GAME_PLAYERS_MESSAGE, 11);
+                    break;
+                case ROOM_STATE_PLAYER_EXTRA_OPTIONS:
+                    channel.SendCTCPMessage(message, QueuedMessageType.GAME_PLAYERS_EXTRA_MESSAGE, 11, true);
+                    break;
+            }
+        }
+
+        /// <summary>
+        /// Sends the parts of the room state that changed during the last frame as one compact message.
+        /// </summary>
+        private void FlushRoomState()
+        {
+            roomStateFlushScheduled = false;
+
+            if (!IsHost || channel == null)
+            {
+                Array.Clear(pendingRoomStateParts, 0, ROOM_STATE_PART_COUNT);
+                return;
+            }
+
+            // A compact message that is still waiting in the send queue is replaced by this
+            // one, so this one has to carry the parts of that message as well.
+            bool previousIsQueued = connectionManager.IsAnyMessageQueued(QueuedMessageType.GAME_ROOM_STATE_MESSAGE);
+            bool anyPart = false;
+
+            for (int i = 0; i < ROOM_STATE_PART_COUNT; i++)
+            {
+                if (pendingRoomStateParts[i] != null)
+                    queuedRoomStateParts[i] = pendingRoomStateParts[i];
+                else if (!previousIsQueued)
+                    queuedRoomStateParts[i] = null;
+
+                anyPart |= pendingRoomStateParts[i] != null;
+                pendingRoomStateParts[i] = null;
+            }
+
+            if (!anyPart)
+                return;
+
+            string message = COMPACT_STATE_MESSAGE + " " + string.Join(RoomStateCodec.PART_SEPARATOR.ToString(),
+                queuedRoomStateParts.Select(part => part ?? string.Empty));
+
+            if (message.Length <= COMPACT_STATE_MAX_LENGTH)
+            {
+                channel.SendCTCPMessage(message, QueuedMessageType.GAME_ROOM_STATE_MESSAGE, 11);
+                return;
+            }
+
+            // Too long for one line: send the parts as their own compact messages
+            for (int i = 0; i < ROOM_STATE_PART_COUNT; i++)
+            {
+                if (queuedRoomStateParts[i] == null)
+                    continue;
+
+                string[] parts = new string[ROOM_STATE_PART_COUNT];
+                parts[i] = queuedRoomStateParts[i];
+
+                channel.SendCTCPMessage(COMPACT_STATE_MESSAGE + " " + string.Join(RoomStateCodec.PART_SEPARATOR.ToString(),
+                    parts.Select(part => part ?? string.Empty)), QueuedMessageType.SYSTEM_MESSAGE, 11);
+            }
+
+            connectionManager.RemoveQueuedMessagesOfType(QueuedMessageType.GAME_ROOM_STATE_MESSAGE);
+            Array.Clear(queuedRoomStateParts, 0, ROOM_STATE_PART_COUNT);
+        }
+
+        /// <summary>
+        /// Handles the compact room state message sent by the game host.
+        /// </summary>
+        private void ApplyCompactRoomState(string sender, string message)
+        {
+            if (sender != hostName || IsHost)
+                return;
+
+            string[] parts = message.Split(RoomStateCodec.PART_SEPARATOR);
+
+            if (parts.Length != ROOM_STATE_PART_COUNT)
+            {
+                Logger.Log("Ignored a compact room state message with a wrong number of parts.");
+                return;
+            }
+
+            string gameOptions = null;
+            string playerOptions = null;
+
+            try
+            {
+                if (parts[ROOM_STATE_GAME_OPTIONS].Length > 0)
+                    gameOptions = RoomStateCodec.DecodeFields(parts[ROOM_STATE_GAME_OPTIONS]);
+
+                if (parts[ROOM_STATE_PLAYER_OPTIONS].Length > 0)
+                    playerOptions = DecodeCompactPlayerOptions(parts[ROOM_STATE_PLAYER_OPTIONS]);
+            }
+            catch (FormatException ex)
+            {
+                Logger.Log("Ignored a compact room state message that could not be read: " + ex.Message);
+                return;
+            }
+
+            // The same order in which the host sends the separate messages
+            if (gameOptions != null)
+                ApplyGameOptions(sender, gameOptions);
+
+            if (playerOptions != null)
+                ApplyPlayerOptions(sender, playerOptions);
+
+            if (parts[ROOM_STATE_PLAYER_EXTRA_OPTIONS].Length > 0)
+                ApplyPlayerExtraOptions(sender, parts[ROOM_STATE_PLAYER_EXTRA_OPTIONS]);
+        }
+
+        /// <summary>
+        /// Turns the player options part of a compact room state message back into the
+        /// content of a PO message. Name tags are looked up among the users in the room.
+        /// </summary>
+        private string DecodeCompactPlayerOptions(string compactPlayerOptions)
+        {
+            var roomUserNames = new List<string>();
+            channel.Users.DoForAllUsers(user => roomUserNames.Add(user.IRCUser.Name));
+
+            string[] fields = compactPlayerOptions.Split(RoomStateCodec.FIELD_SEPARATOR);
+            var sb = new StringBuilder();
+
+            for (int i = 0; i < fields.Length; i++)
+            {
+                string field = fields[i];
+
+                if (field.Length > 0 && field[0] == RoomStateCodec.NAME_TAG_MARKER)
+                {
+                    field = RoomStateCodec.ResolveNameTag(field, roomUserNames);
+
+                    if (field == null)
+                    {
+                        // The player has left the room in the meantime. With a PO message the
+                        // player would be listed and then removed; here the player is left out.
+                        Logger.Log("Compact room state: no user in the room for name tag " + fields[i]);
+                        i += HUMAN_PLAYER_OPTIONS_LENGTH - 1;
+
+                        continue;
+                    }
+                }
+                else
+                {
+                    field = RoomStateCodec.DecodeField(field);
+                }
+
+                sb.Append(field);
+
+                if (i < fields.Length - 1)
+                    sb.Append(RoomStateCodec.FIELD_SEPARATOR);
+            }
+
+            return sb.ToString();
         }
 
         private void RemovePlayer(string playerName)
@@ -1356,6 +1711,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
             if (pInfo == null)
                 return;
+
+            compactStateCapablePlayers.Remove(playerName);
+            playersAwaitingRoomState.Remove(playerName);
 
             _negotiator.RemovePlayer(playerName);
 
@@ -1828,14 +2186,30 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         protected override void BroadcastPlayerOptions()
         {
             // Broadcast player options
-            StringBuilder sb = new StringBuilder("PO ");
+            StringBuilder sb = new StringBuilder();
+            StringBuilder compact = new StringBuilder();
+
+            // Name tags are only used when no two users in the room share one
+            var roomUserNames = new List<string>();
+            channel.Users.DoForAllUsers(user => roomUserNames.Add(user.IRCUser.Name));
+
             foreach (PlayerInfo pInfo in Players.Concat(AIPlayers))
             {
                 if (pInfo.IsAI)
+                {
                     sb.Append(pInfo.AILevel);
+                    compact.Append(pInfo.AILevel);
+                }
                 else
+                {
                     sb.Append(pInfo.Name);
+
+                    string nameTag = RoomStateCodec.GetNameTag(pInfo.Name);
+                    compact.Append(RoomStateCodec.ResolveNameTag(nameTag, roomUserNames) == pInfo.Name ? nameTag : pInfo.Name);
+                }
+
                 sb.Append(";");
+                compact.Append(RoomStateCodec.FIELD_SEPARATOR);
 
                 // Combine the options into one integer to save bandwidth in
                 // cases where the player uses default options (this is common for AI players)
@@ -1851,17 +2225,21 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 int value = BinaryPrimitives.ReadInt32LittleEndian(byteArray);
                 sb.Append(value);
                 sb.Append(";");
+                compact.Append(RoomStateCodec.EncodeField(value.ToString(CultureInfo.InvariantCulture)));
+                compact.Append(RoomStateCodec.FIELD_SEPARATOR);
+
                 if (!pInfo.IsAI)
                 {
-                    if (pInfo.AutoReady && !pInfo.IsInGame && !LastMapChangeWasInvalid)
-                        sb.Append(2);
-                    else
-                        sb.Append(Convert.ToInt32(pInfo.Ready));
+                    int ready = pInfo.AutoReady && !pInfo.IsInGame && !LastMapChangeWasInvalid ? 2 : Convert.ToInt32(pInfo.Ready);
+
+                    sb.Append(ready);
                     sb.Append(';');
+                    compact.Append(ready);
+                    compact.Append(RoomStateCodec.FIELD_SEPARATOR);
                 }
             }
 
-            channel.SendCTCPMessage(sb.ToString(), QueuedMessageType.GAME_PLAYERS_MESSAGE, 11);
+            SendRoomStatePart(ROOM_STATE_PLAYER_OPTIONS, "PO", sb.ToString(), compact.ToString());
 
             // Players joining or leaving always end up here.
             ScheduleGameBroadcastIfChanged();
@@ -1880,7 +2258,8 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
             var playerExtraOptions = GetPlayerExtraOptions();
 
-            channel.SendCTCPMessage(playerExtraOptions.ToCncnetMessage(), QueuedMessageType.GAME_PLAYERS_EXTRA_MESSAGE, 11, true);
+            SendRoomStatePart(ROOM_STATE_PLAYER_EXTRA_OPTIONS, PlayerExtraOptions.CNCNET_MESSAGE_KEY,
+                playerExtraOptions.ToString(), playerExtraOptions.ToString());
         }
 
         /// <summary>
@@ -2246,7 +2625,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             int integerCount = byteList.Count / 4;
             byte[] byteArray = byteList.ToArray();
 
-            ExtendedStringBuilder sb = new ExtendedStringBuilder("GO ", true, ';');
+            ExtendedStringBuilder sb = new ExtendedStringBuilder(string.Empty, true, ';');
 
             for (int i = 0; i < integerCount; i++)
                 sb.Append(BinaryPrimitives.ReadInt32LittleEndian(byteArray.AsSpan(i * 4)));
@@ -2270,7 +2649,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             sb.Append((int)_tunnelMode);
             sb.Append(ddDifficulty?.SelectedIndex ?? -1);
 
-            channel.SendCTCPMessage(sb.ToString(), QueuedMessageType.GAME_SETTINGS_MESSAGE, 11);
+            string gameOptions = sb.ToString();
+
+            SendRoomStatePart(ROOM_STATE_GAME_OPTIONS, "GO", gameOptions, EncodeCompactGameOptions(gameOptions, integerCount + DropDowns.Count));
 
             // Map and game mode changes always end up here.
             ScheduleGameBroadcastIfChanged();
@@ -2279,6 +2660,24 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         /// <summary>
         /// Handles game option messages received from the game host.
         /// </summary>
+        /// <summary>
+        /// Shortens the content of a GO message for the compact room state message.
+        /// </summary>
+        /// <param name="gameOptions">The content of the GO message.</param>
+        /// <param name="mapFieldsIndex">The index of the "map is official" field, which the
+        /// map hash, game mode and, further on, the map name follow.</param>
+        private string EncodeCompactGameOptions(string gameOptions, int mapFieldsIndex)
+        {
+            string[] fields = gameOptions.Split(RoomStateCodec.FIELD_SEPARATOR);
+
+            // Every client has the official maps and finds the name by the map's hash.
+            // The name of a custom map stays, because it is needed to download the map.
+            if (Map != null && Map.Official && fields.Length > mapFieldsIndex + 8)
+                fields[mapFieldsIndex + 8] = string.Empty;
+
+            return RoomStateCodec.EncodeFields(string.Join(RoomStateCodec.FIELD_SEPARATOR.ToString(), fields));
+        }
+
         private void ApplyGameOptions(string sender, string message)
         {
             if (sender != hostName)

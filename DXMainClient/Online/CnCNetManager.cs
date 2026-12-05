@@ -213,6 +213,12 @@ namespace DTAClient.Online
         /// <returns>True if at least one message was removed.</returns>
         public bool RemoveQueuedMessages(string command) => connection.RemoveQueuedMessages(command);
 
+        /// <summary>
+        /// Removes every queued message of the given type.
+        /// </summary>
+        /// <returns>True if at least one message was removed.</returns>
+        public bool RemoveQueuedMessagesOfType(QueuedMessageType messageType) => connection.RemoveQueuedMessagesOfType(messageType);
+
         public void SendWhoIsMessage(string nick)
         {
             SendCustomMessage(new QueuedMessage($"WHOIS {nick}", QueuedMessageType.WHOIS_MESSAGE, 0));
