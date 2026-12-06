@@ -13,9 +13,12 @@ namespace DTAClient.Domain.Multiplayer.CnCNet;
 /// <remarks>
 /// The IRC server charges a sender 2 seconds per line plus 1 second for every 120 bytes,
 /// so shorter fields only pay off when a line gets below such a step. No table is shipped
-/// with the client: numbers and hashes are written in a denser alphabet, and player names
-/// are replaced by a short tag that each client works out from the names of the users in
-/// the game room's channel. Anything that cannot be shortened safely is sent as it is.
+/// with the client: numbers and hashes are written in a denser alphabet. Anything that
+/// cannot be shortened safely is sent as it is. That includes player names: an earlier
+/// form of the message replaced a name by a short tag that each client worked out from
+/// the names of the users in the game room's channel, but a receiver whose user list
+/// differed from the host's for a moment could fail to resolve it. Such tags are still
+/// understood when received.
 /// </remarks>
 public static class RoomStateCodec
 {
@@ -124,8 +127,8 @@ public static class RoomStateCodec
     }
 
     /// <summary>
-    /// Gets the tag that stands for a player name in the compact room state message.
-    /// Every client gets the same tag for the same name.
+    /// Gets the tag that stood for a player name in an earlier form of the compact room
+    /// state message. Every client gets the same tag for the same name.
     /// </summary>
     public static string GetNameTag(string name)
     {

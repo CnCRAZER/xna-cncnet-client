@@ -195,6 +195,7 @@ namespace ClientCore
 
             MaxKeptClientLogFiles = new IntSetting(iniFile, CLIENT_LOGS, "MaxKeptLogFiles", 20);
             MaxClientLogFolderSizeMB = new IntSetting(iniFile, CLIENT_LOGS, "MaxLogFolderSizeMB", 50);
+            DetailedIRCLogging = new BoolSetting(iniFile, CLIENT_LOGS, "DetailedIRCLogging", false);
 
             MaxGameLogAgeDays = new IntSetting(iniFile, GAME_LOGS, "MaxGameLogAgeDays", 7);
             MaxGameLogFolderSizeMB = new IntSetting(iniFile, GAME_LOGS, "MaxGameLogFolderSizeMB", 0);
@@ -434,6 +435,13 @@ namespace ClientCore
 
         /// <summary>Maximum total size of old client log files in megabytes. 0 means unlimited.</summary>
         public IntSetting MaxClientLogFolderSizeMB { get; private set; }
+
+        /// <summary>
+        /// Whether the client log also gets the IRC lines that are left out by default
+        /// because writing them slows down message handling: every raw chunk received,
+        /// the user list and WHO replies, and the send queue's positions and waits.
+        /// </summary>
+        public BoolSetting DetailedIRCLogging { get; private set; }
 
         /// <summary>Days after which game logs and crash snapshots in the debug folder are deleted. 0 means never.</summary>
         public IntSetting MaxGameLogAgeDays { get; private set; }

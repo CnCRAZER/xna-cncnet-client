@@ -301,7 +301,8 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         /// <summary>
         /// Players who joined and have not been sent the room state yet, because the host is
         /// waiting to learn whether their client understands the compact message, with the
-        /// time until which the host waits for each.
+        /// time until which the host waits for each. Players who join close together wait
+        /// together, and stay in here until the room state is sent to all of them.
         /// </summary>
         private readonly Dictionary<string, DateTime> playersAwaitingRoomState = new Dictionary<string, DateTime>();
 
@@ -316,6 +317,13 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         /// message is still waiting there, the next one replaces it and has to carry them too.
         /// </summary>
         private readonly string[] queuedRoomStateParts = new string[ROOM_STATE_PART_COUNT];
+
+        /// <summary>
+        /// For each part of the room state, the command of the last message of its own (GO, PO
+        /// or PEO) handed to the send queue. If it is still waiting there when a compact
+        /// message with a newer copy of that part is queued, it is taken out of the queue.
+        /// </summary>
+        private readonly string[] lastOwnRoomStateCommands = new string[ROOM_STATE_PART_COUNT];
 
         private bool roomStateFlushScheduled;
 
@@ -769,6 +777,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             playersAwaitingRoomState.Clear();
             Array.Clear(pendingRoomStateParts, 0, ROOM_STATE_PART_COUNT);
             Array.Clear(queuedRoomStateParts, 0, ROOM_STATE_PART_COUNT);
+            Array.Clear(lastOwnRoomStateCommands, 0, ROOM_STATE_PART_COUNT);
 
             // The first line a player sends, so that the host has it before it decides in
             // which form to send the room state. An older host ignores it.
@@ -1424,11 +1433,11 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 {
                     // If everyone else in the room understands the compact room state message,
                     // it is worth a short wait to learn whether the new player does too.
+                    // Other new players who are still being waited for do not rule that out.
                     // Otherwise the room state goes out the old way at once.
-                    if (CanRoomUseCompactState(pInfo.Name))
+                    if (CanRoomUseCompactState(pInfo.Name, true))
                     {
-                        playersAwaitingRoomState[pInfo.Name] = DateTime.UtcNow.AddSeconds(COMPACT_STATE_CAPABILITY_WAIT);
-                        roomStateWaitTimer.Start();
+                        WaitForCompactStateCapability(pInfo.Name);
                     }
                     else
                     {
@@ -1474,14 +1483,65 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         }
 
         /// <summary>
+        /// Starts or extends the wait for the support notice of a player who has just joined.
+        /// </summary>
+        private void WaitForCompactStateCapability(string playerName)
+        {
+            DateTime now = DateTime.UtcNow;
+            TimeSpan wait = TimeSpan.FromSeconds(COMPACT_STATE_CAPABILITY_WAIT);
+
+            // A player who joins during the wait for another makes that one wait longer,
+            // but nobody waits more than twice the normal time because of later joins.
+            if (playersAwaitingRoomState.Count > 0)
+            {
+                TimeSpan untilLimit = playersAwaitingRoomState.Values.Min().AddSeconds(COMPACT_STATE_CAPABILITY_WAIT) - now;
+
+                if (untilLimit < wait)
+                    wait = untilLimit > TimeSpan.Zero ? untilLimit : TimeSpan.Zero;
+            }
+
+            playersAwaitingRoomState[playerName] = now.AddSeconds(COMPACT_STATE_CAPABILITY_WAIT);
+            roomStateWaitTimer.Start();
+            roomStateWaitTimer.SetTime(wait);
+        }
+
+        /// <summary>
+        /// Sends the room state to the new players if all of them have announced support
+        /// for the compact message.
+        /// </summary>
+        /// <returns>True if the room state was sent.</returns>
+        private bool SendRoomStateIfNewPlayersAnnounced()
+        {
+            if (playersAwaitingRoomState.Count == 0)
+                return false;
+
+            foreach (string playerName in playersAwaitingRoomState.Keys)
+            {
+                if (!compactStateCapablePlayers.Contains(playerName))
+                    return false;
+            }
+
+            playersAwaitingRoomState.Clear();
+            SendRoomStateToNewPlayers();
+
+            return true;
+        }
+
+        /// <summary>
         /// Whether every player in the room except the host, and except the given player,
         /// has announced support for the compact room state message.
         /// </summary>
-        private bool CanRoomUseCompactState(string exceptPlayerName = null)
+        /// <param name="exceptPlayerName">A player to leave out.</param>
+        /// <param name="exceptAwaitedPlayers">Whether to also leave out the new players
+        /// whose support notice the host is still waiting for.</param>
+        private bool CanRoomUseCompactState(string exceptPlayerName = null, bool exceptAwaitedPlayers = false)
         {
             foreach (PlayerInfo pInfo in Players)
             {
                 if (pInfo.Name == ProgramConstants.PLAYERNAME || pInfo.Name == exceptPlayerName)
+                    continue;
+
+                if (exceptAwaitedPlayers && playersAwaitingRoomState.ContainsKey(pInfo.Name))
                     continue;
 
                 if (!compactStateCapablePlayers.Contains(pInfo.Name))
@@ -1503,14 +1563,12 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 return;
 
             compactStateCapablePlayers.Add(sender);
-
-            if (playersAwaitingRoomState.Remove(sender) && playersAwaitingRoomState.Count == 0)
-                SendRoomStateToNewPlayers();
+            SendRoomStateIfNewPlayersAnnounced();
         }
 
         /// <summary>
         /// Sends the room state the old way once the wait for the new players' support
-        /// notices is over. The timer is restarted on every join that has to wait, so
+        /// notices is over. The timer is set again on every join that has to wait, so
         /// when it runs out the wait is over for everyone.
         /// </summary>
         private void RoomStateWaitTimer_TimeElapsed(object sender, EventArgs e)
@@ -1556,6 +1614,13 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
         private void SendRoomStatePartAsOwnMessage(int part, string message)
         {
+            // The two forms do not replace each other in the send queue. A compact message
+            // that is still waiting there with an older copy of this part could be sent
+            // after this message, so the part is taken out of it first.
+            RemovePartFromQueuedCompactMessage(part);
+
+            lastOwnRoomStateCommands[part] = channel.GetCTCPMessageCommand(message);
+
             switch (part)
             {
                 case ROOM_STATE_GAME_OPTIONS:
@@ -1568,6 +1633,38 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                     channel.SendCTCPMessage(message, QueuedMessageType.GAME_PLAYERS_EXTRA_MESSAGE, 11, true);
                     break;
             }
+        }
+
+        /// <summary>
+        /// Takes one part out of the compact message that waits in the send queue, if there
+        /// is one, and removes that message if no other part is left in it.
+        /// </summary>
+        private void RemovePartFromQueuedCompactMessage(int part)
+        {
+            if (queuedRoomStateParts[part] == null)
+                return;
+
+            queuedRoomStateParts[part] = null;
+
+            // The compact message has left the queue already, so it goes out first
+            if (!connectionManager.IsAnyMessageQueued(QueuedMessageType.GAME_ROOM_STATE_MESSAGE))
+                return;
+
+            if (Array.TrueForAll(queuedRoomStateParts, queuedPart => queuedPart == null))
+            {
+                connectionManager.RemoveQueuedMessagesOfType(QueuedMessageType.GAME_ROOM_STATE_MESSAGE);
+            }
+            else
+            {
+                channel.SendCTCPMessage(GetCompactRoomStateMessage(queuedRoomStateParts),
+                    QueuedMessageType.GAME_ROOM_STATE_MESSAGE, 11);
+            }
+        }
+
+        private static string GetCompactRoomStateMessage(string[] parts)
+        {
+            return COMPACT_STATE_MESSAGE + " " + string.Join(RoomStateCodec.PART_SEPARATOR.ToString(),
+                parts.Select(part => part ?? string.Empty));
         }
 
         /// <summary>
@@ -1602,8 +1699,18 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             if (!anyPart)
                 return;
 
-            string message = COMPACT_STATE_MESSAGE + " " + string.Join(RoomStateCodec.PART_SEPARATOR.ToString(),
-                queuedRoomStateParts.Select(part => part ?? string.Empty));
+            // A message of its own for a part that this compact message carries may still wait
+            // in the send queue. It is older, and it could be sent after this message.
+            for (int i = 0; i < ROOM_STATE_PART_COUNT; i++)
+            {
+                if (queuedRoomStateParts[i] == null || lastOwnRoomStateCommands[i] == null)
+                    continue;
+
+                connectionManager.RemoveQueuedMessages(lastOwnRoomStateCommands[i]);
+                lastOwnRoomStateCommands[i] = null;
+            }
+
+            string message = GetCompactRoomStateMessage(queuedRoomStateParts);
 
             if (Encoding.UTF8.GetByteCount(message) <= COMPACT_STATE_MAX_BYTES)
             {
@@ -1620,8 +1727,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 string[] parts = new string[ROOM_STATE_PART_COUNT];
                 parts[i] = queuedRoomStateParts[i];
 
-                channel.SendCTCPMessage(COMPACT_STATE_MESSAGE + " " + string.Join(RoomStateCodec.PART_SEPARATOR.ToString(),
-                    parts.Select(part => part ?? string.Empty)), QueuedMessageType.SYSTEM_MESSAGE, 11);
+                channel.SendCTCPMessage(GetCompactRoomStateMessage(parts), QueuedMessageType.SYSTEM_MESSAGE, 11);
             }
 
             connectionManager.RemoveQueuedMessagesOfType(QueuedMessageType.GAME_ROOM_STATE_MESSAGE);
@@ -1674,7 +1780,8 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
         /// <summary>
         /// Turns the player options part of a compact room state message back into the
-        /// content of a PO message. Name tags are looked up among the users in the room.
+        /// content of a PO message. Hosts send names in full. Name tags, which hosts on an
+        /// earlier form of the message sent, are looked up among the users in the room.
         /// </summary>
         private string DecodeCompactPlayerOptions(string compactPlayerOptions)
         {
@@ -1694,9 +1801,10 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
                     if (field == null)
                     {
-                        // The player has left the room in the meantime. With a PO message the
-                        // player would be listed and then removed; here the player is left out.
-                        Logger.Log("Compact room state: no user in the room for name tag " + fields[i]);
+                        // The player has left the room in the meantime, or two users in the
+                        // room share the tag. With a PO message a player who left would be
+                        // listed and then removed; here the player is left out.
+                        Logger.Log("Compact room state: no single user in the room for name tag " + fields[i]);
                         i += HUMAN_PLAYER_OPTIONS_LENGTH - 1;
 
                         continue;
@@ -1731,7 +1839,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             Players.Remove(pInfo);
             CopyPlayerDataToUI();
 
-            if (IsHost)
+            // New players who waited together with the one who left may be all that the host
+            // was waiting for. They get the whole room state, the player list included.
+            if (IsHost && !SendRoomStateIfNewPlayersAnnounced())
                 BroadcastPlayerOptions();
 
             sndLeaveSound.Play();
@@ -1932,6 +2042,12 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                     "tunnel server. Please try using a different tunnel server").L10N("Client:Main:ConnectTunnelError2") + " ", ERROR_MESSAGE_COLOR);
                 return;
             }
+
+            // The room stayed in use while the tunnel server was being contacted. A player
+            // may have cancelled ready or changed an option since the click, so the checks
+            // of the launch button are made again. They tell the players what is missing.
+            if (!CheckHostLaunchRequirements())
+                return;
 
             SendStartV2ToPlayers(playerPorts);
             cncnetUserData.AddRecentPlayers(Players.Select(p => p.Name), channel.UIName);
@@ -2200,10 +2316,6 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             StringBuilder sb = new StringBuilder();
             StringBuilder compact = new StringBuilder();
 
-            // Name tags are only used when no two users in the room share one
-            var roomUserNames = new List<string>();
-            channel.Users.DoForAllUsers(user => roomUserNames.Add(user.IRCUser.Name));
-
             foreach (PlayerInfo pInfo in Players.Concat(AIPlayers))
             {
                 if (pInfo.IsAI)
@@ -2215,8 +2327,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 {
                     sb.Append(pInfo.Name);
 
-                    string nameTag = RoomStateCodec.GetNameTag(pInfo.Name);
-                    compact.Append(RoomStateCodec.ResolveNameTag(nameTag, roomUserNames) == pInfo.Name ? nameTag : pInfo.Name);
+                    // The name goes out in full. A name tag would be shorter, but a receiver
+                    // whose user list differs from ours for a moment could not resolve it.
+                    compact.Append(RoomStateCodec.EncodeField(pInfo.Name));
                 }
 
                 sb.Append(";");
@@ -2696,7 +2809,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
             string[] parts = message.Split(';');
 
-            int checkBoxIntegerCount = (CheckBoxes.Count / 32) + 1;
+            // The host packs 32 check boxes into each integer, so it sends one integer
+            // for 1 to 32 check boxes, two for 33 to 64, and so on
+            int checkBoxIntegerCount = (CheckBoxes.Count + 31) / 32;
 
             int partIndex = checkBoxIntegerCount + DropDowns.Count;
 
