@@ -2043,6 +2043,12 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 return;
             }
 
+            // The room stayed in use while the tunnel server was being contacted. A player
+            // may have cancelled ready or changed an option since the click, so the checks
+            // of the launch button are made again. They tell the players what is missing.
+            if (!CheckHostLaunchRequirements())
+                return;
+
             SendStartV2ToPlayers(playerPorts);
             cncnetUserData.AddRecentPlayers(Players.Select(p => p.Name), channel.UIName);
             StartGameOrShowError();

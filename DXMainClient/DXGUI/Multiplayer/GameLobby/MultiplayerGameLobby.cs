@@ -807,17 +807,30 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 return;
             }
 
+            if (!CheckHostLaunchRequirements())
+                return;
+
+            HostLaunchGame();
+        }
+
+        /// <summary>
+        /// Checks whether the room is in a state in which the host may launch the game.
+        /// If it is not, tells the players what is missing.
+        /// </summary>
+        /// <returns>True if the game can be launched.</returns>
+        protected bool CheckHostLaunchRequirements()
+        {
             if (!Locked)
             {
                 LockGameNotification();
-                return;
+                return false;
             }
 
             var teamMappingsError = GetTeamMappingsError();
             if (!string.IsNullOrEmpty(teamMappingsError))
             {
                 AddNotice(teamMappingsError);
-                return;
+                return false;
             }
 
             List<int> occupiedColorIds = new List<int>();
@@ -826,7 +839,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 if (occupiedColorIds.Contains(player.ColorId) && player.ColorId > 0)
                 {
                     SharedColorsNotification();
-                    return;
+                    return false;
                 }
 
                 occupiedColorIds.Add(player.ColorId);
@@ -835,7 +848,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             if (AIPlayers.Count(pInfo => pInfo.SideId == ddPlayerSides[0].Items.Count - 1) > 0)
             {
                 AISpectatorsNotification();
-                return;
+                return false;
             }
 
             if (GameModeMap.EnforceMaxPlayers)
@@ -850,7 +863,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                         p.Name != pInfo.Name) != null)
                     {
                         SharedStartingLocationNotification();
-                        return;
+                        return false;
                     }
                 }
 
@@ -866,7 +879,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                     if (index > -1 && index != aiId)
                     {
                         SharedStartingLocationNotification();
-                        return;
+                        return false;
                     }
                 }
             }
@@ -880,14 +893,14 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 if (totalPlayerCount < minPlayers)
                 {
                     InsufficientPlayersNotification();
-                    return;
+                    return false;
                 }
             }
 
             if (GameModeMap.EnforceMaxPlayers && totalPlayerCount > GameModeMap.MaxPlayers)
             {
                 TooManyPlayersNotification();
-                return;
+                return false;
             }
 
             int iId = 0;
@@ -901,14 +914,14 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 if (!player.HashReceived)
                 {
                     NotVerifiedNotification(iId - 1);
-                    return;
+                    return false;
                 }
 
 
                 if (player.IsInGame)
                 {
                     StillInGameNotification(iId - 1);
-                    return;
+                    return false;
                 }
                 /*
                 if (DisableSpectatorReadyChecking)
@@ -917,7 +930,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                     if (!player.Ready && !IsPlayerSpectator(player))
                     {
                         GetReadyNotification();
-                        return;
+                        return false;
                     }
                 }
                 else
@@ -925,7 +938,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                     if (!player.Ready)
                     {
                         GetReadyNotification();
-                        return;
+                        return false;
                     }
                 }
                 */
@@ -933,12 +946,12 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 if (!player.Ready)
                 {
                     GetReadyNotification();
-                    return;
+                    return false;
                 }
 
             }
 
-            HostLaunchGame();
+            return true;
         }
 
         protected virtual void LockGameNotification() =>
