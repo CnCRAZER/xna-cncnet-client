@@ -1674,7 +1674,8 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
         /// <summary>
         /// Turns the player options part of a compact room state message back into the
-        /// content of a PO message. Name tags are looked up among the users in the room.
+        /// content of a PO message. Hosts send names in full. Name tags, which hosts on an
+        /// earlier form of the message sent, are looked up among the users in the room.
         /// </summary>
         private string DecodeCompactPlayerOptions(string compactPlayerOptions)
         {
@@ -1694,9 +1695,10 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
                     if (field == null)
                     {
-                        // The player has left the room in the meantime. With a PO message the
-                        // player would be listed and then removed; here the player is left out.
-                        Logger.Log("Compact room state: no user in the room for name tag " + fields[i]);
+                        // The player has left the room in the meantime, or two users in the
+                        // room share the tag. With a PO message a player who left would be
+                        // listed and then removed; here the player is left out.
+                        Logger.Log("Compact room state: no single user in the room for name tag " + fields[i]);
                         i += HUMAN_PLAYER_OPTIONS_LENGTH - 1;
 
                         continue;
@@ -2200,10 +2202,6 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             StringBuilder sb = new StringBuilder();
             StringBuilder compact = new StringBuilder();
 
-            // Name tags are only used when no two users in the room share one
-            var roomUserNames = new List<string>();
-            channel.Users.DoForAllUsers(user => roomUserNames.Add(user.IRCUser.Name));
-
             foreach (PlayerInfo pInfo in Players.Concat(AIPlayers))
             {
                 if (pInfo.IsAI)
@@ -2215,8 +2213,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 {
                     sb.Append(pInfo.Name);
 
-                    string nameTag = RoomStateCodec.GetNameTag(pInfo.Name);
-                    compact.Append(RoomStateCodec.ResolveNameTag(nameTag, roomUserNames) == pInfo.Name ? nameTag : pInfo.Name);
+                    // The name goes out in full. A name tag would be shorter, but a receiver
+                    // whose user list differs from ours for a moment could not resolve it.
+                    compact.Append(RoomStateCodec.EncodeField(pInfo.Name));
                 }
 
                 sb.Append(";");
