@@ -2809,7 +2809,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
             string[] parts = message.Split(';');
 
-            int checkBoxIntegerCount = (CheckBoxes.Count / 32) + 1;
+            // The host packs 32 check boxes into each integer, so it sends one integer
+            // for 1 to 32 check boxes, two for 33 to 64, and so on
+            int checkBoxIntegerCount = (CheckBoxes.Count + 31) / 32;
 
             int partIndex = checkBoxIntegerCount + DropDowns.Count;
 
