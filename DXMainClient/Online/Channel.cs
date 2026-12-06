@@ -320,11 +320,20 @@ namespace DTAClient.Online
         /// </param>
         public void SendCTCPMessage(string message, QueuedMessageType qmType, int priority, bool replace = false)
         {
+            connection.QueueMessage(qmType, priority, GetCTCPMessageCommand(message), replace);
+        }
+
+        /// <summary>
+        /// Returns the IRC command that <see cref="SendCTCPMessage"/> puts into the send
+        /// queue for a CTCP message. It identifies that message in the queue.
+        /// </summary>
+        /// <param name="message">The CTCP message.</param>
+        public string GetCTCPMessageCommand(string message)
+        {
             char CTCPChar1 = (char)58;
             char CTCPChar2 = (char)01;
 
-            connection.QueueMessage(qmType, priority,
-                "NOTICE " + ChannelName + " " + CTCPChar1 + CTCPChar2 + message + CTCPChar2, replace);
+            return "NOTICE " + ChannelName + " " + CTCPChar1 + CTCPChar2 + message + CTCPChar2;
         }
 
         /// <summary>

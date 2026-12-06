@@ -317,6 +317,13 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         /// </summary>
         private readonly string[] queuedRoomStateParts = new string[ROOM_STATE_PART_COUNT];
 
+        /// <summary>
+        /// For each part of the room state, the command of the last message of its own (GO, PO
+        /// or PEO) handed to the send queue. If it is still waiting there when a compact
+        /// message with a newer copy of that part is queued, it is taken out of the queue.
+        /// </summary>
+        private readonly string[] lastOwnRoomStateCommands = new string[ROOM_STATE_PART_COUNT];
+
         private bool roomStateFlushScheduled;
 
         /// <summary>
@@ -769,6 +776,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             playersAwaitingRoomState.Clear();
             Array.Clear(pendingRoomStateParts, 0, ROOM_STATE_PART_COUNT);
             Array.Clear(queuedRoomStateParts, 0, ROOM_STATE_PART_COUNT);
+            Array.Clear(lastOwnRoomStateCommands, 0, ROOM_STATE_PART_COUNT);
 
             // The first line a player sends, so that the host has it before it decides in
             // which form to send the room state. An older host ignores it.
@@ -1556,6 +1564,13 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
         private void SendRoomStatePartAsOwnMessage(int part, string message)
         {
+            // The two forms do not replace each other in the send queue. A compact message
+            // that is still waiting there with an older copy of this part could be sent
+            // after this message, so the part is taken out of it first.
+            RemovePartFromQueuedCompactMessage(part);
+
+            lastOwnRoomStateCommands[part] = channel.GetCTCPMessageCommand(message);
+
             switch (part)
             {
                 case ROOM_STATE_GAME_OPTIONS:
@@ -1568,6 +1583,38 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                     channel.SendCTCPMessage(message, QueuedMessageType.GAME_PLAYERS_EXTRA_MESSAGE, 11, true);
                     break;
             }
+        }
+
+        /// <summary>
+        /// Takes one part out of the compact message that waits in the send queue, if there
+        /// is one, and removes that message if no other part is left in it.
+        /// </summary>
+        private void RemovePartFromQueuedCompactMessage(int part)
+        {
+            if (queuedRoomStateParts[part] == null)
+                return;
+
+            queuedRoomStateParts[part] = null;
+
+            // The compact message has left the queue already, so it goes out first
+            if (!connectionManager.IsAnyMessageQueued(QueuedMessageType.GAME_ROOM_STATE_MESSAGE))
+                return;
+
+            if (Array.TrueForAll(queuedRoomStateParts, queuedPart => queuedPart == null))
+            {
+                connectionManager.RemoveQueuedMessagesOfType(QueuedMessageType.GAME_ROOM_STATE_MESSAGE);
+            }
+            else
+            {
+                channel.SendCTCPMessage(GetCompactRoomStateMessage(queuedRoomStateParts),
+                    QueuedMessageType.GAME_ROOM_STATE_MESSAGE, 11);
+            }
+        }
+
+        private static string GetCompactRoomStateMessage(string[] parts)
+        {
+            return COMPACT_STATE_MESSAGE + " " + string.Join(RoomStateCodec.PART_SEPARATOR.ToString(),
+                parts.Select(part => part ?? string.Empty));
         }
 
         /// <summary>
@@ -1602,8 +1649,18 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             if (!anyPart)
                 return;
 
-            string message = COMPACT_STATE_MESSAGE + " " + string.Join(RoomStateCodec.PART_SEPARATOR.ToString(),
-                queuedRoomStateParts.Select(part => part ?? string.Empty));
+            // A message of its own for a part that this compact message carries may still wait
+            // in the send queue. It is older, and it could be sent after this message.
+            for (int i = 0; i < ROOM_STATE_PART_COUNT; i++)
+            {
+                if (queuedRoomStateParts[i] == null || lastOwnRoomStateCommands[i] == null)
+                    continue;
+
+                connectionManager.RemoveQueuedMessages(lastOwnRoomStateCommands[i]);
+                lastOwnRoomStateCommands[i] = null;
+            }
+
+            string message = GetCompactRoomStateMessage(queuedRoomStateParts);
 
             if (Encoding.UTF8.GetByteCount(message) <= COMPACT_STATE_MAX_BYTES)
             {
@@ -1620,8 +1677,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 string[] parts = new string[ROOM_STATE_PART_COUNT];
                 parts[i] = queuedRoomStateParts[i];
 
-                channel.SendCTCPMessage(COMPACT_STATE_MESSAGE + " " + string.Join(RoomStateCodec.PART_SEPARATOR.ToString(),
-                    parts.Select(part => part ?? string.Empty)), QueuedMessageType.SYSTEM_MESSAGE, 11);
+                channel.SendCTCPMessage(GetCompactRoomStateMessage(parts), QueuedMessageType.SYSTEM_MESSAGE, 11);
             }
 
             connectionManager.RemoveQueuedMessagesOfType(QueuedMessageType.GAME_ROOM_STATE_MESSAGE);
