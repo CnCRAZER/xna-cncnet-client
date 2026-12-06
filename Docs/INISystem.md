@@ -930,7 +930,14 @@ ReleasesURL=                   ; string,  page where players can download other 
 [ClientLogs]
 MaxKeptLogFiles=20      ; maximum number of timestamped old log files; 0 = unlimited
 MaxLogFolderSizeMB=50   ; maximum combined size of old log files in MB; 0 = unlimited
+DetailedIRCLogging=false ; boolean, also writes to client.log the IRC lines that are left out by default:
+                         ;          every raw chunk received from the server ("Message received:"), the user list
+                         ;          and WHO replies of a channel join ("RMP:" lines with 353 and 352), and the send
+                         ;          queue's positions ("QM") and waits for the flood limit. Takes effect at the next
+                         ;          connect. Off by default because these writes slow down message handling.
 ```
+
+`DetailedIRCLogging` is for looking into IRC problems from a player's log. The `[ClientLogs]` keys are read from the user's settings INI (for example `RA2MD.INI`), so a player can turn it on without changing a file that other players' clients compare.
 
 Game logs are the game's own `debug` folder (Ares, Phobos and spawner logs, and the snapshot folders for crashes and desyncs), pruned at client startup when `ClientGameType` is `Ares`. Each log file or snapshot folder is kept or deleted whole, and the newest is always kept when applying the size limit.
 

@@ -16,6 +16,8 @@ Breaking changes are not covered here; see [Migration.md](Migration.md) instead.
 
 - The client now paces outgoing IRC lines with a model of the IRC server's flood control instead of waiting a fixed `SendSleep` (2.5 seconds) after every line. A short burst of lobby updates, chat lines or replies now goes out at once, and longer runs settle at the rate the server accepts. This is on by default and needs no package changes. Set `[Settings]->UseIRCFloodLimiter=false` in `ClientDefinitions.ini` to go back to the fixed delay. See [INISystem.md](INISystem.md) for the related settings.
 
+- The client log no longer contains every raw chunk received from the IRC server, nor the user list and WHO replies of a channel join, because writing them delayed the handling of the lines behind them. To get them back when looking into an IRC problem, set `[ClientLogs]->DetailedIRCLogging=true` in the user's settings INI and reconnect. See [INISystem.md](INISystem.md).
+
 - Windows builds that use WinForms support an optional `Resources/ingameicon.ico`. When present, the client uses it as its window icon while a launched game is running, then restores `Resources/clienticon.ico` when the game exits. If the optional icon is missing or cannot be loaded, the client keeps its current icon.
 
 ## 2.13.4

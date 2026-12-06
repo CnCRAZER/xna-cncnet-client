@@ -147,6 +147,12 @@ namespace DTAClient.Online
         /// too often within a short time.
         /// </summary>
         private volatile bool throttledByServer = false;
+
+        /// <summary>
+        /// Whether the lines that are left out of the log by default are logged as well.
+        /// Read from the user's settings on every connect.
+        /// </summary>
+        private volatile bool detailedLogging = false;
         private volatile bool sendQueueExited = false;
         bool _disconnect = false;
         private bool disconnect
@@ -217,6 +223,8 @@ namespace DTAClient.Online
             connectionCut = false;
             _attemptingConnection = true;
             disconnect = false;
+
+            detailedLogging = ProgramConstants.LOG_LEVEL > 1 || UserINISettings.Instance.DetailedIRCLogging;
 
             MessageQueueDelay = TimeSpan.FromMilliseconds(ClientConfiguration.Instance.SendSleep);
 
@@ -387,8 +395,8 @@ namespace DTAClient.Online
 
                 // Each line is logged again below as "RMP:" once it is parsed. Logging the raw
                 // chunk as well doubles the file writes on this thread, which delay every line
-                // behind it, so the raw form is only logged at a higher log level.
-                if (ProgramConstants.LOG_LEVEL > 1)
+                // behind it, so the raw form is only logged when detailed logging is on.
+                if (detailedLogging)
                     Logger.Log("Message received: " + msg);
 
                 try
@@ -685,12 +693,12 @@ namespace DTAClient.Online
         /// Each log call opens and appends to the log file on the receive thread. Joining a
         /// large channel brings hundreds of user list (353 NAMES) and WHO (352) lines in one
         /// burst, so logging each of them delays the lines behind them, chat included.
-        /// Those two replies are only logged at a higher log level. The end of each list
+        /// Those two replies are only logged when detailed logging is on. The end of each list
         /// (366 and 315) is still logged.
         /// </remarks>
-        private static bool ShouldLogReceivedLine(string command)
+        private bool ShouldLogReceivedLine(string command)
         {
-            if (ProgramConstants.LOG_LEVEL > 1)
+            if (detailedLogging)
                 return true;
 
             return command != "353" && command != "352";
@@ -1086,7 +1094,7 @@ namespace DTAClient.Online
                         {
                             waitMs = Math.Min(waitMs, (int)Math.Ceiling(floodDelay.TotalMilliseconds));
 
-                            if (ProgramConstants.LOG_LEVEL > 1)
+                            if (detailedLogging)
                                 Logger.Log("Send queue: waiting " + waitMs + " ms for the server's flood limit.");
                         }
                         else
@@ -1296,7 +1304,7 @@ namespace DTAClient.Online
                         break;
                     default:
                         int placeInQueue = MessageQueue.FindIndex(m => m.Priority < qm.Priority);
-                        if (ProgramConstants.LOG_LEVEL > 1)
+                        if (detailedLogging)
                             Logger.Log("QM Undefined: " + qm.Command + " " + placeInQueue);
                         if (placeInQueue == -1)
                             MessageQueue.Add(qm);
@@ -1362,14 +1370,14 @@ namespace DTAClient.Online
 
             if (broadcastingMessageIndex > -1)
             {
-                if (ProgramConstants.LOG_LEVEL > 1)
+                if (detailedLogging)
                     Logger.Log("QM Replace: " + qm.Command + " " + broadcastingMessageIndex);
                 MessageQueue[broadcastingMessageIndex] = qm;
             }
             else
             {
                 int placeInQueue = MessageQueue.FindIndex(m => m.Priority < qm.Priority);
-                if (ProgramConstants.LOG_LEVEL > 1)
+                if (detailedLogging)
                     Logger.Log("QM: " + qm.Command + " " + placeInQueue);
                 if (placeInQueue == -1)
                     MessageQueue.Add(qm);
