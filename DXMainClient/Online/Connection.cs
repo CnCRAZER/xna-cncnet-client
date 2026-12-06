@@ -22,6 +22,27 @@ namespace DTAClient.Online
         private const int MAX_RECONNECT_COUNT = 8;
         private const int MAX_ERROR_COUNT = 30;
         private const int RECONNECT_WAIT_DELAY = 4000;
+
+        /// <summary>
+        /// How many reconnect attempts in a row use the short <see cref="RECONNECT_WAIT_DELAY"/>.
+        /// ircu, which GameSurge runs, refuses the fourth connection from one address that
+        /// follows the previous one within 40 seconds ("throttled"), and every refused
+        /// attempt starts the 40 seconds again. The first connection and two quick
+        /// reconnects stay below that.
+        /// </summary>
+        private const int FAST_RECONNECT_COUNT = 2;
+
+        /// <summary>
+        /// The wait before later reconnect attempts, in milliseconds. Longer than the
+        /// 40 seconds after which the server forgets the earlier connections.
+        /// </summary>
+        private const int SLOW_RECONNECT_WAIT_DELAY = 45000;
+
+        /// <summary>
+        /// The longest random extra wait added to every reconnect delay, in milliseconds,
+        /// so that clients that lost the connection together do not all return at once.
+        /// </summary>
+        private const int RECONNECT_WAIT_JITTER = 3000;
         private const int ID_LENGTH = 9;
         private const int MAXIMUM_LATENCY = 400;
         private const int BYTE_ARRAY_MSG_LEN = 1024;
@@ -120,6 +141,12 @@ namespace DTAClient.Online
 
         private volatile bool connectionCut = false;
         private volatile bool welcomeMessageReceived = false;
+
+        /// <summary>
+        /// Set when the server refused the connection because this address connected
+        /// too often within a short time.
+        /// </summary>
+        private volatile bool throttledByServer = false;
         private volatile bool sendQueueExited = false;
         bool _disconnect = false;
         private bool disconnect
@@ -186,6 +213,7 @@ namespace DTAClient.Online
                 return; // Maybe we should throw in this case as well?
 
             welcomeMessageReceived = false;
+            throttledByServer = false;
             connectionCut = false;
             _attemptingConnection = true;
             disconnect = false;
@@ -397,7 +425,12 @@ namespace DTAClient.Online
                     return;
                 }
 
-                Thread.Sleep(RECONNECT_WAIT_DELAY);
+                int reconnectDelay = GetReconnectDelay();
+                Logger.Log("Waiting " + reconnectDelay + " ms before reconnect attempt " + reconnectCount + ".");
+
+                // Sleep in short steps so that a manual reconnect ends the wait
+                for (int waited = 0; waited < reconnectDelay && !IsConnected && !AttemptingConnection; waited += 250)
+                    Thread.Sleep(250);
 
                 if (IsConnected || AttemptingConnection)
                 {
@@ -408,6 +441,17 @@ namespace DTAClient.Online
                 Logger.Log("Attempting to reconnect to CnCNet.");
                 connectionManager.OnReconnectAttempt();
             }
+        }
+
+        /// <summary>
+        /// Returns how long to wait, in milliseconds, before the next reconnect attempt.
+        /// </summary>
+        private int GetReconnectDelay()
+        {
+            bool fast = reconnectCount <= FAST_RECONNECT_COUNT && !throttledByServer;
+            int delay = fast ? RECONNECT_WAIT_DELAY : SLOW_RECONNECT_WAIT_DELAY;
+
+            return delay + Rng.Next(0, RECONNECT_WAIT_JITTER);
         }
 
         /// <summary>
@@ -871,6 +915,9 @@ namespace DTAClient.Online
                         connectionManager.OnUserKicked(kickChannelName, kickUserName);
                         break;
                     case "ERROR":
+                        if (message.Contains("throttled", StringComparison.OrdinalIgnoreCase))
+                            throttledByServer = true;
+
                         connectionManager.OnErrorReceived(message);
                         break;
                     case "PING":
