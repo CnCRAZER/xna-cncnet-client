@@ -301,7 +301,8 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         /// <summary>
         /// Players who joined and have not been sent the room state yet, because the host is
         /// waiting to learn whether their client understands the compact message, with the
-        /// time until which the host waits for each.
+        /// time until which the host waits for each. Players who join close together wait
+        /// together, and stay in here until the room state is sent to all of them.
         /// </summary>
         private readonly Dictionary<string, DateTime> playersAwaitingRoomState = new Dictionary<string, DateTime>();
 
@@ -1432,11 +1433,11 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 {
                     // If everyone else in the room understands the compact room state message,
                     // it is worth a short wait to learn whether the new player does too.
+                    // Other new players who are still being waited for do not rule that out.
                     // Otherwise the room state goes out the old way at once.
-                    if (CanRoomUseCompactState(pInfo.Name))
+                    if (CanRoomUseCompactState(pInfo.Name, true))
                     {
-                        playersAwaitingRoomState[pInfo.Name] = DateTime.UtcNow.AddSeconds(COMPACT_STATE_CAPABILITY_WAIT);
-                        roomStateWaitTimer.Start();
+                        WaitForCompactStateCapability(pInfo.Name);
                     }
                     else
                     {
@@ -1482,14 +1483,65 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         }
 
         /// <summary>
+        /// Starts or extends the wait for the support notice of a player who has just joined.
+        /// </summary>
+        private void WaitForCompactStateCapability(string playerName)
+        {
+            DateTime now = DateTime.UtcNow;
+            TimeSpan wait = TimeSpan.FromSeconds(COMPACT_STATE_CAPABILITY_WAIT);
+
+            // A player who joins during the wait for another makes that one wait longer,
+            // but nobody waits more than twice the normal time because of later joins.
+            if (playersAwaitingRoomState.Count > 0)
+            {
+                TimeSpan untilLimit = playersAwaitingRoomState.Values.Min().AddSeconds(COMPACT_STATE_CAPABILITY_WAIT) - now;
+
+                if (untilLimit < wait)
+                    wait = untilLimit > TimeSpan.Zero ? untilLimit : TimeSpan.Zero;
+            }
+
+            playersAwaitingRoomState[playerName] = now.AddSeconds(COMPACT_STATE_CAPABILITY_WAIT);
+            roomStateWaitTimer.Start();
+            roomStateWaitTimer.SetTime(wait);
+        }
+
+        /// <summary>
+        /// Sends the room state to the new players if all of them have announced support
+        /// for the compact message.
+        /// </summary>
+        /// <returns>True if the room state was sent.</returns>
+        private bool SendRoomStateIfNewPlayersAnnounced()
+        {
+            if (playersAwaitingRoomState.Count == 0)
+                return false;
+
+            foreach (string playerName in playersAwaitingRoomState.Keys)
+            {
+                if (!compactStateCapablePlayers.Contains(playerName))
+                    return false;
+            }
+
+            playersAwaitingRoomState.Clear();
+            SendRoomStateToNewPlayers();
+
+            return true;
+        }
+
+        /// <summary>
         /// Whether every player in the room except the host, and except the given player,
         /// has announced support for the compact room state message.
         /// </summary>
-        private bool CanRoomUseCompactState(string exceptPlayerName = null)
+        /// <param name="exceptPlayerName">A player to leave out.</param>
+        /// <param name="exceptAwaitedPlayers">Whether to also leave out the new players
+        /// whose support notice the host is still waiting for.</param>
+        private bool CanRoomUseCompactState(string exceptPlayerName = null, bool exceptAwaitedPlayers = false)
         {
             foreach (PlayerInfo pInfo in Players)
             {
                 if (pInfo.Name == ProgramConstants.PLAYERNAME || pInfo.Name == exceptPlayerName)
+                    continue;
+
+                if (exceptAwaitedPlayers && playersAwaitingRoomState.ContainsKey(pInfo.Name))
                     continue;
 
                 if (!compactStateCapablePlayers.Contains(pInfo.Name))
@@ -1511,14 +1563,12 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 return;
 
             compactStateCapablePlayers.Add(sender);
-
-            if (playersAwaitingRoomState.Remove(sender) && playersAwaitingRoomState.Count == 0)
-                SendRoomStateToNewPlayers();
+            SendRoomStateIfNewPlayersAnnounced();
         }
 
         /// <summary>
         /// Sends the room state the old way once the wait for the new players' support
-        /// notices is over. The timer is restarted on every join that has to wait, so
+        /// notices is over. The timer is set again on every join that has to wait, so
         /// when it runs out the wait is over for everyone.
         /// </summary>
         private void RoomStateWaitTimer_TimeElapsed(object sender, EventArgs e)
@@ -1789,7 +1839,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             Players.Remove(pInfo);
             CopyPlayerDataToUI();
 
-            if (IsHost)
+            // New players who waited together with the one who left may be all that the host
+            // was waiting for. They get the whole room state, the player list included.
+            if (IsHost && !SendRoomStateIfNewPlayersAnnounced())
                 BroadcastPlayerOptions();
 
             sndLeaveSound.Play();
