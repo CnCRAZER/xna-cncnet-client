@@ -125,10 +125,12 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         private const double COMPACT_STATE_CAPABILITY_WAIT = 0.6;
 
         /// <summary>
-        /// A compact room state message longer than this is sent as separate messages instead.
-        /// The server adds the sender's address and cuts lines at 512 bytes.
+        /// A compact room state message with more UTF-8 bytes than this is sent as separate
+        /// messages instead. The server cuts every line it relays at 512 bytes, and that
+        /// includes what it adds in front: the sender's name, ident and host name (up to
+        /// about 95 bytes on GameSurge), the command, the channel name and the CTCP framing.
         /// </summary>
-        private const int COMPACT_STATE_MAX_LENGTH = 380;
+        private const int COMPACT_STATE_MAX_BYTES = 350;
 
         private const int ROOM_STATE_PART_COUNT = 3;
         private const int ROOM_STATE_GAME_OPTIONS = 0;
@@ -257,6 +259,13 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         private IRCColor chatColor;
 
         private XNATimerControl gameBroadcastTimer;
+
+        /// <summary>
+        /// Ends the wait for a new player's <see cref="COMPACT_STATE_CAPABILITY_MESSAGE"/>.
+        /// A control of its own, added to the window manager directly, because the lobby
+        /// itself is not updated while the host looks at another tab.
+        /// </summary>
+        private XNATimerControl roomStateWaitTimer;
 
         /// <summary>
         /// The players, map and game mode as of the last game broadcast, or null before the first one.
@@ -418,6 +427,11 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             gameBroadcastTimer.Enabled = false;
             gameBroadcastTimer.TimeElapsed += GameBroadcastTimer_TimeElapsed;
 
+            roomStateWaitTimer = new XNATimerControl(WindowManager);
+            roomStateWaitTimer.AutoReset = false;
+            roomStateWaitTimer.Interval = TimeSpan.FromSeconds(COMPACT_STATE_CAPABILITY_WAIT);
+            roomStateWaitTimer.TimeElapsed += RoomStateWaitTimer_TimeElapsed;
+
             tunnelSelectionWindow = new TunnelSelectionWindow(WindowManager, tunnelHandler);
             tunnelSelectionWindow.Initialize();
             tunnelSelectionWindow.DrawOrder = 1;
@@ -441,6 +455,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             mapSharingConfirmationPanel.MapDownloadConfirmed += MapSharingConfirmationPanel_MapDownloadConfirmed;
 
             WindowManager.AddAndInitializeControl(gameBroadcastTimer);
+            WindowManager.AddAndInitializeControl(roomStateWaitTimer);
 
             globalContextMenu = new GlobalContextMenu(WindowManager, connectionManager, cncnetUserData, pmWindow);
             AddChild(globalContextMenu);
@@ -1413,6 +1428,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                     if (CanRoomUseCompactState(pInfo.Name))
                     {
                         playersAwaitingRoomState[pInfo.Name] = DateTime.UtcNow.AddSeconds(COMPACT_STATE_CAPABILITY_WAIT);
+                        roomStateWaitTimer.Start();
                     }
                     else
                     {
@@ -1492,20 +1508,15 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 SendRoomStateToNewPlayers();
         }
 
-        public override void Update(GameTime gameTime)
+        /// <summary>
+        /// Sends the room state the old way once the wait for the new players' support
+        /// notices is over. The timer is restarted on every join that has to wait, so
+        /// when it runs out the wait is over for everyone.
+        /// </summary>
+        private void RoomStateWaitTimer_TimeElapsed(object sender, EventArgs e)
         {
-            base.Update(gameTime);
-
             if (playersAwaitingRoomState.Count == 0)
                 return;
-
-            DateTime now = DateTime.UtcNow;
-
-            foreach (DateTime waitUntil in playersAwaitingRoomState.Values)
-            {
-                if (waitUntil > now)
-                    return;
-            }
 
             // Nobody is left to wait for: the new players' clients have not announced support
             playersAwaitingRoomState.Clear();
@@ -1594,7 +1605,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             string message = COMPACT_STATE_MESSAGE + " " + string.Join(RoomStateCodec.PART_SEPARATOR.ToString(),
                 queuedRoomStateParts.Select(part => part ?? string.Empty));
 
-            if (message.Length <= COMPACT_STATE_MAX_LENGTH)
+            if (Encoding.UTF8.GetByteCount(message) <= COMPACT_STATE_MAX_BYTES)
             {
                 channel.SendCTCPMessage(message, QueuedMessageType.GAME_ROOM_STATE_MESSAGE, 11);
                 return;
