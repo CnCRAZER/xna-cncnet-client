@@ -127,7 +127,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
 
         private void Keyboard_OnKeyPressed(object? sender, KeyPressEventArgs e)
         {
-            if (!Enabled || e.PressedKey != Keys.Enter)
+            if (!AppliesToSelfAndAllParents(control => control.Enabled) || e.PressedKey != Keys.Enter)
                 return;
 
             if (btnCreate.Visible)
