@@ -485,9 +485,8 @@ namespace DTAClient.Online
         {
             // Avoid double-connects
             if (IsConnected || IsAttemptingConnection)
-            {
                 return;
-            }
+
             disconnect = false;
             MainChannel.AddMessage(new ChatMessage("Connecting to CnCNet...".L10N("Client:Main:ConnectingToCncNet")));
             connection.ConnectAsync();
