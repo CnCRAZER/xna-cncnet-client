@@ -29,6 +29,9 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
         private XNALabel lblAccounts = null!;
         private XNALabel lblError = null!;
         private XNAClientButton btnConnect = null!;
+        private XNAClientButton btnLogout = null!;
+
+        private bool isRequestInProgress;
 
         public CnCNetAccountManagerWindow(WindowManager windowManager) : base(windowManager) { }
 
@@ -55,7 +58,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             };
             btnConnect.LeftClick += BtnConnect_LeftClick;
 
-            var btnLogout = new XNAClientButton(WindowManager)
+            btnLogout = new XNAClientButton(WindowManager)
             {
                 Name = "btnLogout",
                 ClientRectangle = new Rectangle(Width - 104, btnConnect.Y, 92, 23),
@@ -141,7 +144,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
 
         private void BtnConnect_LeftClick(object? sender, EventArgs e)
         {
-            if (string.IsNullOrEmpty(ddAccounts.SelectedItem?.Text))
+            if (isRequestInProgress || string.IsNullOrEmpty(ddAccounts.SelectedItem?.Text))
                 return;
 
             string nickname = ddAccounts.SelectedItem.Text;
@@ -149,41 +152,55 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             NameValidationError validationError = NameValidator.IsNameValid(nickname, out string errorMessage);
             if (validationError != NameValidationError.None)
             {
-                XNAMessageBox.Show(WindowManager, "Invalid Player Name", errorMessage);
+                ShowError(errorMessage);
                 return;
             }
 
-            ProgramConstants.PLAYERNAME = nickname;
-            UserINISettings.Instance.PlayerName.Value = ProgramConstants.PLAYERNAME;
-            UserINISettings.Instance.SaveSettings();
+            lblError.Text = string.Empty;
+            SetRequestInProgress(true);
 
-            Connect?.Invoke(this, EventArgs.Empty);
+            _ = Task.Run(async () =>
+            {
+                bool success = await CnCNetAPI.Instance.ActivatePlayerAsync(nickname);
+
+                AddCallback(new Action(() =>
+                {
+                    SetRequestInProgress(false);
+
+                    if (!success)
+                    {
+                        HandleRequestFailure("Failed to activate nickname.".L10N("Client:CnCNet:ActivateNicknameFailed"));
+                        return;
+                    }
+
+                    ProgramConstants.PLAYERNAME = nickname;
+                    UserINISettings.Instance.PlayerName.Value = ProgramConstants.PLAYERNAME;
+                    UserINISettings.Instance.SaveSettings();
+
+                    Connect?.Invoke(this, EventArgs.Empty);
+                }));
+            });
         }
 
         private void BtnCreate_LeftClick(object? sender, EventArgs e)
         {
-            if (!btnCreate.Enabled)
+            if (isRequestInProgress)
                 return;
-
-            // Disable immediately to prevent re-entrant clicks during validation
-            btnCreate.Enabled = false;
 
             lblError.Text = string.Empty;
             string nickname = tbNewNickname.Text.Trim();
 
             if (string.IsNullOrEmpty(nickname))
-            {
-                btnCreate.Enabled = true;
                 return;
-            }
 
             NameValidationError validationError = NameValidator.IsNameValid(nickname, out string errorMessage);
             if (validationError != NameValidationError.None)
             {
                 ShowError(errorMessage);
-                btnCreate.Enabled = true;
                 return;
             }
+
+            SetRequestInProgress(true);
 
             _ = Task.Run(async () =>
             {
@@ -191,7 +208,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
 
                 AddCallback(new Action(() =>
                 {
-                    btnCreate.Enabled = true;
+                    SetRequestInProgress(false);
 
                     if (success)
                         tbNewNickname.Text = string.Empty;
@@ -199,6 +216,14 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
                         HandleRequestFailure("Failed to create nickname.".L10N("Client:CnCNet:CreateNicknameFailed"));
                 }));
             });
+        }
+
+        private void SetRequestInProgress(bool inProgress)
+        {
+            isRequestInProgress = inProgress;
+            btnConnect.AllowClick = !inProgress;
+            btnCreate.AllowClick = !inProgress;
+            btnLogout.AllowClick = !inProgress;
         }
 
         private void HandleRequestFailure(string defaultMessage)
@@ -217,25 +242,16 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
 
         private void PopulateAccountList()
         {
+            string? selectedNickname = ddAccounts.SelectedItem?.Text;
             ddAccounts.Items.Clear();
-            string ladderAbbrev = ClientConfiguration.Instance.CnCNetLadderAbbrev;
 
             foreach (AuthPlayer player in CnCNetAPI.Instance.Accounts)
-            {
-                if (player.Ladder == null ||
-                    !string.Equals(player.Ladder.Abbreviation, ladderAbbrev, StringComparison.OrdinalIgnoreCase) ||
-                    player.Username == null)
-                {
-                    continue;
-                }
-
                 ddAccounts.AddItem(new XNADropDownItem { Text = player.Username });
-            }
 
             bool hasAccounts = ddAccounts.Items.Count > 0;
 
             if (hasAccounts)
-                ddAccounts.SelectedIndex = 0;
+                ddAccounts.SelectedIndex = Math.Max(0, ddAccounts.Items.FindIndex(item => item.Text == selectedNickname));
 
             SetMode(hasAccounts);
         }
