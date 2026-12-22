@@ -914,9 +914,6 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             accountManagerWindow.Disable();
             connectionManager.Connect();
 
-            if (!CnCNetAPI.Instance.StayLoggedIn)
-                CnCNetAPI.Instance.Logout();
-
             SetLogOutButtonText();
         }
 
