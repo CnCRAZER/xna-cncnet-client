@@ -42,6 +42,12 @@ namespace DTAClient.Online
         public event EventHandler Disconnected;
         public event EventHandler Connected;
 
+        /// <summary>
+        /// Raised when the server confirms that the local user joined a channel. The user's ident and hostname
+        /// are then the ones that other users see.
+        /// </summary>
+        public event EventHandler<UserEventArgs> LocalUserJoined;
+
         public event EventHandler<UserEventArgs> UserAdded;
         public event EventHandler<UserEventArgs> UserGameIndexUpdated;
         public event EventHandler<UserNameIndexEventArgs> UserRemoved;
@@ -165,6 +171,7 @@ namespace DTAClient.Online
                 throw new ArgumentException("Persistent channels cannot be removed.".L10N("Client:Main:PersistentChannelRemove"), "channel");
 
             channels.Remove(channel);
+            RemoveChannelFromAllUsers(channel);
         }
 
         public IRCColor[] GetIRCColors()
@@ -177,7 +184,10 @@ namespace DTAClient.Online
             connection.QueueMessage(QueuedMessageType.SYSTEM_MESSAGE, 10, "PART " + channel.ChannelName);
 
             if (!channel.Persistent)
+            {
                 channels.Remove(channel);
+                RemoveChannelFromAllUsers(channel);
+            }
         }
 
         public void SetMainChannel(Channel channel)
@@ -312,7 +322,7 @@ namespace DTAClient.Online
                             ChannelUser vUser = channel.Users.Find(vParam);
                             if (vUser == null)
                                 break;
-                            vUser.IRCUser.HasVoice = addMode;
+                            vUser.HasVoice = addMode;
                             if (channel.IsChatChannel)
                                 channel.Users.Reinsert(vParam);
                             break;
@@ -637,32 +647,40 @@ namespace DTAClient.Online
             {
                 if (user.Name == name)
                 {
-                    ircUser = (IRCUser)user.Clone();
+                    ircUser = user;
                     break;
                 }
             }
 
             // If we don't know the user, create a new one
-            if (ircUser == null)
+            bool isNewUser = ircUser == null;
+            ircUser ??= new IRCUser(name);
+
+            // The server states who joined, so never keep an older ident or hostname:
+            // somebody else could have used this name before.
+            ircUser.Ident = userAddress.Split('@')[0];
+            ircUser.Hostname = host;
+
+            string[] parts = ircUser.Ident.Split('.');
+            if (parts.Length > 1)
             {
-                string identifier = userAddress.Split('@')[0];
-                string[] parts = identifier.Split('.');
-                ircUser = new IRCUser(name, identifier, host);
-
-                if (parts.Length > 1)
-                {
-                    ircUser.GameID = gameCollection.GameList.FindIndex(g => g.InternalName.ToUpper() == parts[0].Replace("~", string.Empty));
-                }
-
-                AddUserToGlobalUserList(ircUser);
+                int gameIndex = gameCollection.GameList.FindIndex(g => g.InternalName.ToUpper() == parts[0].Replace("~", string.Empty));
+                if (gameIndex != -1)
+                    ircUser.GameID = gameIndex;
             }
+
+            if (isNewUser)
+                AddUserToGlobalUserList(ircUser);
 
             var channelUser = new ChannelUser(ircUser);
             channelUser.IsAdmin = isAdmin;
             channelUser.IsFriend = cncNetUserData.IsFriend(channelUser.IRCUser.Name);
 
-            ircUser.Channels.Add(channelName);
+            AddChannelToUser(ircUser, channel);
             channel.OnUserJoined(channelUser);
+
+            if (name == ProgramConstants.PLAYERNAME)
+                LocalUserJoined?.Invoke(this, new UserEventArgs(ircUser));
 
             //UserJoinedChannel?.Invoke(this, new ChannelUserEventArgs(channelName, userName));
         }
@@ -723,10 +741,7 @@ namespace DTAClient.Online
 
             if (userName == ProgramConstants.PLAYERNAME)
             {
-                channel.Users.DoForAllUsers(user =>
-                {
-                    RemoveChannelFromUser(user.IRCUser.Name, channelName);
-                });
+                RemoveChannelFromAllUsers(channel);
 
                 if (!channel.Persistent)
                     channels.Remove(channel);
@@ -735,7 +750,7 @@ namespace DTAClient.Online
                 return;
             }
 
-            RemoveChannelFromUser(userName, channelName);
+            RemoveChannelFromUser(userName, channel.ChannelName);
         }
 
         public void OnUserLeftChannel(string channelName, string userName)
@@ -755,10 +770,7 @@ namespace DTAClient.Online
 
             if (userName == ProgramConstants.PLAYERNAME)
             {
-                channel.Users.DoForAllUsers(user =>
-                {
-                    RemoveChannelFromUser(user.IRCUser.Name, channelName);
-                });
+                RemoveChannelFromAllUsers(channel);
 
                 if (!channel.Persistent)
                     channels.Remove(channel);
@@ -768,7 +780,32 @@ namespace DTAClient.Online
                 return;
             }
 
-            RemoveChannelFromUser(userName, channelName);
+            RemoveChannelFromUser(userName, channel.ChannelName);
+        }
+
+        private static void AddChannelToUser(IRCUser user, Channel channel)
+        {
+            if (!user.Channels.Contains(channel.ChannelName))
+                user.Channels.Add(channel.ChannelName);
+        }
+
+        /// <summary>
+        /// Removes a channel that the local user is no longer in from all users in the global user list,
+        /// and removes the users that we no longer share a channel with. We don't see them quit or change
+        /// their name anymore, so what we know about them would go out of date.
+        /// </summary>
+        private void RemoveChannelFromAllUsers(Channel channel)
+        {
+            for (int i = userList.Count - 1; i >= 0; i--)
+            {
+                IRCUser user = userList[i];
+
+                if (user.Channels.Remove(channel.ChannelName) && user.Channels.Count == 0)
+                {
+                    userList.RemoveAt(i);
+                    UserRemoved?.Invoke(this, new UserNameIndexEventArgs(i, user.Name));
+                }
+            }
         }
 
         /// <summary>
@@ -837,10 +874,12 @@ namespace DTAClient.Online
                     userList.Add(ircUser);
                 }
 
+                AddChannelToUser(ircUser, channel);
+
                 var channelUser = new ChannelUser(ircUser);
                 channelUser.IsAdmin = isAdmin;
                 channelUser.IsFriend = cncNetUserData.IsFriend(channelUser.IRCUser.Name);
-                channelUser.IRCUser.HasVoice = hasVoice;
+                channelUser.HasVoice = hasVoice;
 
                 channelUserList.Add(channelUser);
             }
@@ -910,32 +949,27 @@ namespace DTAClient.Online
         {
             WhoReplyReceived?.Invoke(this, new WhoEventArgs(ident, userName, extraInfo));
 
-            string[] eInfoParts = extraInfo.Split(' ');
-
-            int gameIndex = -1;
-            if (eInfoParts.Length > 2)
-            {
-                string gameName = eInfoParts[2];
-
-                gameIndex = gameCollection.GetGameIndexFromInternalName(gameName);
-
-                if (gameIndex == -1)
-                    return;
-            }
-
+            // Users choose the extra info themselves, so it must not decide whether we learn who they are
             var user = userList.Find(u => u.Name == userName);
             if (user != null)
             {
-                user.GameID = gameIndex;
                 user.Ident = ident;
                 user.Hostname = hostName;
-
-                if (gameIndex != -1)
-                {
-                    channels.ForEach(ch => ch.UpdateGameIndexForUser(userName));
-                    UserGameIndexUpdated?.Invoke(this, new UserEventArgs(user));
-                }
             }
+
+            string[] eInfoParts = extraInfo.Split(' ');
+
+            // A reply to WHOIS has no game in it
+            if (user == null || eInfoParts.Length <= 2)
+                return;
+
+            int gameIndex = gameCollection.GetGameIndexFromInternalName(eInfoParts[2]);
+            if (gameIndex == -1)
+                return;
+
+            user.GameID = gameIndex;
+            channels.ForEach(ch => ch.UpdateGameIndexForUser(userName));
+            UserGameIndexUpdated?.Invoke(this, new UserEventArgs(user));
         }
 
         public bool GetDisconnectStatus()

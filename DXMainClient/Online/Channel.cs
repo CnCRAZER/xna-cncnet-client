@@ -143,9 +143,10 @@ namespace DTAClient.Online
                 }
                 else if (IsChatChannel)
                 {
-                    if (existingUser.IsAdmin != user.IsAdmin)
+                    if (existingUser.IsAdmin != user.IsAdmin || existingUser.HasVoice != user.HasVoice)
                     {
                         existingUser.IsAdmin = user.IsAdmin;
+                        existingUser.HasVoice = user.HasVoice;
                         existingUser.IsFriend = user.IsFriend;
 
                         // Note: IUserCollection.Reinsert() is not guaranteed to be implemented, unless it is a SortedUserCollection
