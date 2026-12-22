@@ -131,6 +131,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
 
         private bool isInGameRoom = false;
         private bool updateDenied = false;
+        private bool isRestoringAccountLogin = false;
 
         /// <summary>The position and size of the player list while the account log out button is hidden.</summary>
         private Rectangle playerListRectangle;
@@ -907,6 +908,38 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
         private void ShowAccountLoginPrompt()
         {
             accountLoginPrompt?.Enable();
+        }
+
+        /// <summary>
+        /// Restores the saved account login in the background, then asks the user how to connect.
+        /// </summary>
+        private void RestoreAccountLogin()
+        {
+            // The user can leave and reopen the lobby before the server answers
+            if (isRestoringAccountLogin)
+                return;
+
+            isRestoringAccountLogin = true;
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await CnCNetAPI.Instance.InitializeAccountAsync();
+                }
+                catch (Exception ex)
+                {
+                    Logger.Log("CnCNet API initialization failed: " + ex.Message);
+                }
+
+                AddCallback(new Action(() =>
+                {
+                    isRestoringAccountLogin = false;
+
+                    if (!connectionManager.IsConnected && !connectionManager.IsAttemptingConnection)
+                        ShowAccountLoginPrompt();
+                }));
+            });
         }
 
         private void AccountManagerWindow_Connect(object sender, EventArgs e)
@@ -1997,19 +2030,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
                     }
                     else
                     {
-                        _ = Task.Run(async () =>
-                        {
-                            try
-                            {
-                                await CnCNetAPI.Instance.InitializeAccountAsync();
-                            }
-                            catch (Exception ex)
-                            {
-                                Logger.Log("CnCNet API initialization failed: " + ex.Message);
-                            }
-
-                            WindowManager.AddCallback(new Action(ShowAccountLoginPrompt), null);
-                        });
+                        RestoreAccountLogin();
                     }
                 }
                 else

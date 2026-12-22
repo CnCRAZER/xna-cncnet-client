@@ -19,7 +19,6 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
 {
     public class CnCNetAPI
     {
-        public event Action<bool>? Initialized;
         public event EventHandler? AccountUpdated;
         // Registration URL is separate (web)
         public const string API_REGISTER_URL = "https://ladder.cncnet.org/auth/register";
@@ -29,6 +28,8 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
         public const int MAX_NICKNAME_LENGTH = 11;
 
         private const string API_AUTH_LOGIN = "auth/login";
+        // Official API: GET /api/v1/auth/refresh (auth: Bearer <JWT>)
+        private const string API_AUTH_REFRESH = "auth/refresh";
         // Official API: POST /api/v1/player/usernames (auth: Bearer <JWT>)
         private const string API_PLAYER_USERNAMES = "player/usernames";
         // Official API: POST /api/v1/player/create (auth: Bearer <JWT>)
@@ -81,24 +82,24 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
         }
 
         /// <summary>
-        /// Checks and verifies auth token is active, retrieves latest account data.
-        /// This method is safe to call from a background thread.
+        /// Restores and renews the saved login, if there is one, and retrieves the latest account data.
+        /// This method is safe to call from a background thread, but not while another call is running.
         /// </summary>
         public async Task InitializeAccountAsync()
         {
-            try
-            {
-                AuthToken = ReadAuthToken();
+            AuthToken = ReadAuthToken();
+            if (string.IsNullOrEmpty(AuthToken))
+                return;
 
-                IsAuthed = await GetAccountsAsync();
+            // The server only renews a login that hasn't expired yet, and it stops accepting the old token right away
+            AuthTokenResponse? renewedToken = await RequestAsync<AuthTokenResponse>(HttpMethod.Get, API_AUTH_REFRESH);
+            if (string.IsNullOrEmpty(renewedToken?.Token))
+                return;
 
-                Initialized?.Invoke(IsAuthed);
-            }
-            catch
-            {
-                Initialized?.Invoke(false);
-                Logger.Log("CnCNetAPI: Failed to restore the saved login.");
-            }
+            AuthToken = renewedToken.Token;
+            WriteAuthToken(AuthToken);
+
+            IsAuthed = await GetAccountsAsync();
         }
 
         /// <summary>
