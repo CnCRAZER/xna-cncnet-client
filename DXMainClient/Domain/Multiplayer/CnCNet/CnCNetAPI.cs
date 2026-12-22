@@ -55,7 +55,9 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
         public string? ErrorMessage { get; private set; }
 
         private const int REQUEST_TIMEOUT = 10000; // In milliseconds
-        private const string tokenPath = "SOFTWARE\\CnCNet\\QuickMatch";
+
+        // Not the Quick Match client's key: renewing or logging out here would end that client's login too
+        private const string tokenPath = "SOFTWARE\\CnCNet\\XNAClient";
         private static string TokenFilePath => SafePath.CombineFilePath(ProgramConstants.ClientUserFilesPath, "access.token");
 
         private static readonly HttpClient httpClient = new HttpClient
@@ -95,7 +97,7 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
             catch
             {
                 Initialized?.Invoke(false);
-                Logger.Log("Failed to get access token for QM account");
+                Logger.Log("CnCNetAPI: Failed to restore the saved login.");
             }
         }
 
