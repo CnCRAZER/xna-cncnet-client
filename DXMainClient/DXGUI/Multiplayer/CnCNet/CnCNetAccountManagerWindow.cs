@@ -85,7 +85,8 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             {
                 Name = "tbNewNickname",
                 ClientRectangle = new Rectangle(100, ClientRectangle.Y + 50, 200, 21),
-                MaximumTextLength = 16
+                MaximumTextLength = Math.Min(CnCNetAPI.MAX_NICKNAME_LENGTH, ClientConfiguration.Instance.MaxNameLength),
+                IMEDisabled = true
             };
 
             btnCreate = new XNAClientButton(WindowManager)
@@ -197,6 +198,14 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             if (validationError != NameValidationError.None)
             {
                 ShowError(errorMessage);
+                return;
+            }
+
+            if (nickname.Length < CnCNetAPI.MIN_NICKNAME_LENGTH)
+            {
+                ShowError(string.Format("Your nickname must have at least {0} characters.".L10N("Client:CnCNet:NicknameTooShort"),
+                    CnCNetAPI.MIN_NICKNAME_LENGTH));
+
                 return;
             }
 

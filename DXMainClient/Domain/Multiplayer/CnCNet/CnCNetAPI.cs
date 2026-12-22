@@ -24,6 +24,10 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
         // Registration URL is separate (web)
         public const string API_REGISTER_URL = "https://ladder.cncnet.org/auth/register";
 
+        // The server's limits for new nicknames
+        public const int MIN_NICKNAME_LENGTH = 3;
+        public const int MAX_NICKNAME_LENGTH = 11;
+
         private const string API_AUTH_LOGIN = "auth/login";
         // Official API: POST /api/v1/player/usernames (auth: Bearer <JWT>)
         private const string API_PLAYER_USERNAMES = "player/usernames";
