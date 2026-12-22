@@ -25,6 +25,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
         private XNAClientCheckBox? chkStayLoggedIn;
         private XNALabel lblError = null!;
         private XNAClientButton btnLogin = null!;
+        private XNAClientButton btnCancel = null!;
 
         public CnCNetAccountLoginWindow(WindowManager windowManager) : base(windowManager) { }
 
@@ -32,7 +33,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
         {
             Name = nameof(CnCNetAccountLoginWindow);
             BackgroundTexture = AssetLoader.LoadTextureUncached("logindialogbg.png");
-            ClientRectangle = new Rectangle(0, 0, 350, 200);
+            ClientRectangle = new Rectangle(0, 0, 350, 230);
 
             var lblLoginWindowTitle = new XNALabel(WindowManager)
             {
@@ -60,7 +61,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             };
             btnRegister.LeftClick += BtnRegister_LeftClick;
 
-            var btnCancel = new XNAClientButton(WindowManager)
+            btnCancel = new XNAClientButton(WindowManager)
             {
                 Name = "btnCancel",
                 ClientRectangle = new Rectangle(Width - 104, btnLogin.Y, 92, 23),
@@ -183,6 +184,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             }
 
             lblError.Text = string.Empty;
+            btnCancel.AllowClick = false;
 
             // Capture credentials before switching to the background thread
             string email = tbPlayerEmail.Text;
@@ -198,6 +200,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
                 AddCallback(new Action(() =>
                 {
                     btnLogin.Enabled = true;
+                    btnCancel.AllowClick = true;
 
                     if (success)
                     {
