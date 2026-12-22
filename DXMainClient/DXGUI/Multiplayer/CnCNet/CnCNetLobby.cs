@@ -698,6 +698,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
                 accountManagerWindow = new CnCNetAccountManagerWindow(WindowManager);
                 accountManagerWindow.Logout += AccountManagerWindow_Logout;
                 accountManagerWindow.Connect += AccountManagerWindow_Connect;
+                accountManagerWindow.LoginExpired += AccountManagerWindow_LoginExpired;
 
                 var accountManagerWindowPanel = new DarkeningPanel(WindowManager);
                 accountManagerWindowPanel.Alpha = 0.0f;
@@ -894,6 +895,13 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
         {
             accountManagerWindow.Disable();
             ShowAccountLoginPrompt();
+        }
+
+        private void AccountManagerWindow_LoginExpired(object sender, EventArgs e)
+        {
+            accountManagerWindow.Disable();
+            accountLoginWindow.Enable();
+            accountLoginWindow.ShowError(CnCNetAPI.Instance.ErrorMessage);
         }
 
         private void ShowAccountLoginPrompt()

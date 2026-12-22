@@ -19,6 +19,9 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
         public event EventHandler? Logout;
         public event EventHandler? Connect;
 
+        /// <summary>Raised when the server no longer accepts the login, so the user has to log in again.</summary>
+        public event EventHandler? LoginExpired;
+
         private XNADropDown ddAccounts = null!;
         private XNATextBox tbNewNickname = null!;
         private XNAClientButton btnCreate = null!;
@@ -177,7 +180,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             NameValidationError validationError = NameValidator.IsNameValid(nickname, out string errorMessage);
             if (validationError != NameValidationError.None)
             {
-                lblError.Text = errorMessage;
+                ShowError(errorMessage);
                 btnCreate.Enabled = true;
                 return;
             }
@@ -189,13 +192,28 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
                 AddCallback(new Action(() =>
                 {
                     btnCreate.Enabled = true;
-                    if (!success)
-                        lblError.Text = CnCNetAPI.Instance.ErrorMessage ?? "Failed to create nickname.".L10N("Client:CnCNet:CreateNicknameFailed");
-                    else
+
+                    if (success)
                         tbNewNickname.Text = string.Empty;
+                    else
+                        HandleRequestFailure("Failed to create nickname.".L10N("Client:CnCNet:CreateNicknameFailed"));
                 }));
             });
         }
+
+        private void HandleRequestFailure(string defaultMessage)
+        {
+            if (!CnCNetAPI.Instance.IsAuthed)
+            {
+                LoginExpired?.Invoke(this, EventArgs.Empty);
+                return;
+            }
+
+            ShowError(CnCNetAPI.Instance.ErrorMessage ?? defaultMessage);
+        }
+
+        private void ShowError(string message)
+            => lblError.Text = Renderer.FixText(message, lblError.FontIndex, Width - lblError.X * 2).Text;
 
         private void PopulateAccountList()
         {

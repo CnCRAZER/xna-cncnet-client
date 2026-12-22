@@ -2,10 +2,12 @@
 using ClientCore.Extensions;
 using Microsoft.Win32;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using Rampastring.Tools;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -83,7 +85,7 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
             {
                 AuthToken = ReadAuthToken();
 
-                IsAuthed = await VerifyTokenAsync();
+                IsAuthed = await GetAccountsAsync();
                 StayLoggedIn = IsAuthed;
 
                 Initialized?.Invoke(IsAuthed);
@@ -97,97 +99,34 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
         }
 
         /// <summary>
-        /// Verifies token by calling an authenticated endpoint.
-        /// </summary>
-        private async Task<bool> VerifyTokenAsync()
-        {
-            try
-            {
-                var request = new HttpRequestMessage(HttpMethod.Get, ApiBaseUrl + API_USER_ACCOUNT);
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", AuthToken);
-
-                HttpResponseMessage response = await httpClient.SendAsync(request);
-
-                if (!response.IsSuccessStatusCode)
-                    return false;
-
-                string json = await response.Content.ReadAsStringAsync();
-                List<AuthPlayer>? accounts = JsonConvert.DeserializeObject<List<AuthPlayer>>(json);
-                Accounts = accounts ?? new List<AuthPlayer>();
-
-                AccountUpdated?.Invoke(this, EventArgs.Empty);
-
-                return true;
-            }
-            catch (Exception ex) when (ex is HttpRequestException || ex is TaskCanceledException)
-            {
-                return false;
-            }
-        }
-
-        /// <summary>
         /// Used to login and get Auth Token.
         /// </summary>
         public async Task<bool> LoginAsync(string email, string password, bool stayLoggedIn)
         {
-            try
+            var form = new Dictionary<string, string>
             {
-                var form = new FormUrlEncodedContent(new Dictionary<string, string>
-                {
-                    ["email"] = email,
-                    ["password"] = password
-                });
+                ["email"] = email,
+                ["password"] = password
+            };
 
-                HttpResponseMessage response = await httpClient.PostAsync(ApiBaseUrl + API_AUTH_LOGIN, form);
-
-                if (!response.IsSuccessStatusCode)
-                {
-                    switch (response.StatusCode)
-                    {
-                        case HttpStatusCode.Unauthorized:
-                            ErrorMessage = "You have entered an incorrect email or password.".L10N("Client:CnCNet:LoginInvalidCredentials");
-                            break;
-                        case HttpStatusCode.NotFound:
-                            ErrorMessage = "Login service endpoint not found. Please verify CnCNetApiUrl points to the API base (e.g. https://ladder.cncnet.org/api/v1/).".L10N("Client:CnCNet:LoginEndpointNotFound");
-                            break;
-                        default:
-                            ErrorMessage = "An error occurred, status code: " + response.StatusCode;
-                            break;
-                    }
-
-                    return false;
-                }
-
-                string json = await response.Content.ReadAsStringAsync();
-                AuthTokenResponse? authToken = JsonConvert.DeserializeObject<AuthTokenResponse>(json);
-                AuthToken = authToken?.Token;
-
-                bool success = await GetAccountsAsync();
-                if (!success)
-                {
-                    IsAuthed = false;
-                    return false;
-                }
-
-                StayLoggedIn = stayLoggedIn;
-                IsAuthed = true;
-
-                if (stayLoggedIn)
-                {
-                    WriteAuthToken(AuthToken ?? string.Empty);
-                }
-                else
-                {
-                    ClearAuthToken();
-                }
-
-                return true;
-            }
-            catch (Exception ex) when (ex is HttpRequestException || ex is TaskCanceledException)
-            {
-                ErrorMessage = "Connection failed: " + ex.Message;
+            AuthTokenResponse? authToken = await RequestAsync<AuthTokenResponse>(HttpMethod.Post, API_AUTH_LOGIN, form, authenticated: false);
+            if (authToken == null)
                 return false;
-            }
+
+            AuthToken = authToken.Token;
+
+            if (!await GetAccountsAsync())
+                return false;
+
+            StayLoggedIn = stayLoggedIn;
+            IsAuthed = true;
+
+            if (stayLoggedIn)
+                WriteAuthToken(AuthToken ?? string.Empty);
+            else
+                ClearAuthToken();
+
+            return true;
         }
 
         public void Logout()
@@ -298,52 +237,12 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
         /// </summary>
         public async Task<bool> CreatePlayerAsync(string username)
         {
-            try
-            {
-                var request = new HttpRequestMessage(HttpMethod.Post, ApiBaseUrl + API_PLAYER_CREATE);
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", AuthToken);
-                request.Content = new FormUrlEncodedContent(new Dictionary<string, string>
-                {
-                    ["username"] = username,
-                    ["ladderAbbrev"] = ClientConfiguration.Instance.CnCNetLadderAbbrev
-                });
-
-                HttpResponseMessage response = await httpClient.SendAsync(request);
-
-                if (!response.IsSuccessStatusCode)
-                {
-                    string body = await response.Content.ReadAsStringAsync();
-                    if (!string.IsNullOrEmpty(body))
-                    {
-                        ErrorMessage = body;
-                        return false;
-                    }
-
-                    switch (response.StatusCode)
-                    {
-                        case HttpStatusCode.BadRequest:
-                            ErrorMessage = "Failed to create nickname. It may already be taken or you have already created one this month.".L10N("Client:CnCNet:CreatePlayerBadRequest");
-                            break;
-                        case HttpStatusCode.Unauthorized:
-                            ErrorMessage = "Your session has expired. Please log in again.".L10N("Client:CnCNet:CreatePlayerUnauthorized");
-                            break;
-                        default:
-                            ErrorMessage = "An error occurred, status code: " + response.StatusCode;
-                            break;
-                    }
-
-                    return false;
-                }
-
-                await ActivatePlayerAsync(username);
-
-                return await GetAccountsAsync();
-            }
-            catch (Exception ex) when (ex is HttpRequestException || ex is TaskCanceledException)
-            {
-                ErrorMessage = "Connection failed: " + ex.Message;
+            if (await SendRequestAsync(HttpMethod.Post, API_PLAYER_CREATE, GetPlayerForm(username)) == null)
                 return false;
-            }
+
+            await ActivatePlayerAsync(username);
+
+            return await GetAccountsAsync();
         }
 
         /// <summary>
@@ -351,54 +250,136 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
         /// This creates a PlayerActiveHandle so the nickname appears as active.
         /// </summary>
         private async Task ActivatePlayerAsync(string username)
-        {
-            try
-            {
-                var request = new HttpRequestMessage(HttpMethod.Post, ApiBaseUrl + API_PLAYER_STATUS);
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", AuthToken);
-                request.Content = new FormUrlEncodedContent(new Dictionary<string, string>
-                {
-                    ["username"] = username,
-                    ["ladderAbbrev"] = ClientConfiguration.Instance.CnCNetLadderAbbrev
-                });
-
-                await httpClient.SendAsync(request);
-            }
-            catch (Exception ex) when (ex is HttpRequestException || ex is TaskCanceledException)
-            {
-                Logger.Log("Failed to activate player: " + ex.Message);
-            }
-        }
+            => await SendRequestAsync(HttpMethod.Post, API_PLAYER_STATUS, GetPlayerForm(username));
 
         /// <summary>
         /// Gets nick names from their account (active for current month).
         /// </summary>
         public async Task<bool> GetAccountsAsync()
         {
-            try
-            {
-                var request = new HttpRequestMessage(HttpMethod.Get, ApiBaseUrl + API_USER_ACCOUNT);
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", AuthToken);
-
-                HttpResponseMessage response = await httpClient.SendAsync(request);
-
-                if (!response.IsSuccessStatusCode)
-                    return false;
-
-                string json = await response.Content.ReadAsStringAsync();
-                List<AuthPlayer>? accounts = JsonConvert.DeserializeObject<List<AuthPlayer>>(json);
-                Accounts = accounts ?? new List<AuthPlayer>();
-
-                AccountUpdated?.Invoke(this, EventArgs.Empty);
-
-                return true;
-            }
-            catch (Exception ex) when (ex is HttpRequestException || ex is TaskCanceledException)
-            {
+            List<AuthPlayer>? accounts = await RequestAsync<List<AuthPlayer>>(HttpMethod.Get, API_USER_ACCOUNT);
+            if (accounts == null)
                 return false;
-            }
+
+            Accounts = accounts;
+            AccountUpdated?.Invoke(this, EventArgs.Empty);
+
+            return true;
         }
 
+        private static Dictionary<string, string> GetPlayerForm(string username) => new Dictionary<string, string>
+        {
+            ["username"] = username,
+            ["ladderAbbrev"] = ClientConfiguration.Instance.CnCNetLadderAbbrev
+        };
+
+        /// <summary>
+        /// Sends a request to the API and parses the JSON response.
+        /// </summary>
+        /// <returns>The parsed response, or null if the request failed. <see cref="ErrorMessage"/> then says why.</returns>
+        private async Task<T?> RequestAsync<T>(HttpMethod method, string endpoint,
+            Dictionary<string, string>? form = null, bool authenticated = true) where T : class
+        {
+            string? body = await SendRequestAsync(method, endpoint, form, authenticated);
+            if (body == null)
+                return null;
+
+            T? response = null;
+
+            try
+            {
+                response = JsonConvert.DeserializeObject<T>(body);
+            }
+            catch (JsonException ex)
+            {
+                Logger.Log($"CnCNetAPI: Failed to parse the response from {endpoint}: {ex.Message}");
+            }
+
+            if (response == null)
+                ErrorMessage = "The CnCNet server sent an unexpected response. Please try again later.".L10N("Client:CnCNet:ApiUnexpectedResponse");
+
+            return response;
+        }
+
+        /// <summary>
+        /// Sends a request to the API. If the server no longer accepts the login, this also logs out.
+        /// </summary>
+        /// <returns>The response body, or null if the request failed. <see cref="ErrorMessage"/> then says why.</returns>
+        private async Task<string?> SendRequestAsync(HttpMethod method, string endpoint,
+            Dictionary<string, string>? form = null, bool authenticated = true)
+        {
+            try
+            {
+                using var request = new HttpRequestMessage(method, ApiBaseUrl + endpoint);
+
+                // Without this the server answers an expired login with a redirect to its web login page
+                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+
+                if (authenticated)
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", AuthToken);
+
+                if (form != null)
+                    request.Content = new FormUrlEncodedContent(form);
+
+                using HttpResponseMessage response = await httpClient.SendAsync(request);
+                string body = await response.Content.ReadAsStringAsync();
+
+                if (response.IsSuccessStatusCode)
+                    return body;
+
+                Logger.Log($"CnCNetAPI: {endpoint} failed with status code {(int)response.StatusCode}.");
+
+                if (response.StatusCode == HttpStatusCode.Unauthorized && authenticated)
+                {
+                    Logout();
+                    ErrorMessage = "Your session has expired. Please log in again.".L10N("Client:CnCNet:CreatePlayerUnauthorized");
+                }
+                else
+                {
+                    ErrorMessage = GetErrorMessage(response.StatusCode, body);
+                }
+            }
+            catch (TaskCanceledException)
+            {
+                Logger.Log($"CnCNetAPI: {endpoint} timed out.");
+                ErrorMessage = "The CnCNet server did not respond in time. Please try again later.".L10N("Client:CnCNet:ApiTimeout");
+            }
+            catch (Exception ex)
+            {
+                Logger.Log($"CnCNetAPI: {endpoint} failed: {ex}");
+                ErrorMessage = string.Format("Connection failed: {0}".L10N("Client:CnCNet:ApiConnectionFailed"), ex.Message);
+            }
+
+            return null;
+        }
+
+        private static string GetErrorMessage(HttpStatusCode statusCode, string body) => statusCode switch
+        {
+            HttpStatusCode.Unauthorized => "You have entered an incorrect email or password.".L10N("Client:CnCNet:LoginInvalidCredentials"),
+            HttpStatusCode.NotFound => "Login service endpoint not found. Please verify CnCNetApiUrl points to the API base (e.g. https://ladder.cncnet.org/api/v1/).".L10N("Client:CnCNet:LoginEndpointNotFound"),
+            _ => GetServerMessage(body) ?? string.Format("An error occurred, status code: {0}".L10N("Client:CnCNet:ApiErrorStatusCode"), (int)statusCode)
+        };
+
+        /// <summary>
+        /// Gets the text the server wants to show to the user from an error response.
+        /// </summary>
+        private static string? GetServerMessage(string body)
+        {
+            try
+            {
+                if (JToken.Parse(body) is not JObject error)
+                    return null;
+
+                // Most endpoints send {"message": "..."}, login validation sends {"email": ["..."]}
+                JToken? message = error["message"] ?? error.PropertyValues().OfType<JArray>().FirstOrDefault()?.FirstOrDefault();
+
+                return message?.Type == JTokenType.String ? message.Value<string>() : null;
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
+        }
     }
 
     public class AuthTokenResponse
