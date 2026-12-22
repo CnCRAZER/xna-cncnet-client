@@ -11,17 +11,16 @@ using Rampastring.XNAUI.XNAControls;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Buffers.Binary;
 using System.Linq;
-using ClientCore.Enums;
+using ClientCore.Sorting;
 using DTAClient.DXGUI.Multiplayer.CnCNet;
 using DTAClient.Online.EventArguments;
 using ClientCore.Extensions;
-
-using DTAClient.DXGUI.Generic;
-
+using ClientCore.Launch;
+using ClientCore.Launch.Spawner;
 using TextCopy;
 using System.Diagnostics;
-
 
 namespace DTAClient.DXGUI.Multiplayer.GameLobby
 {
@@ -103,6 +102,31 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             return result;
         }
 
+        protected string GetPackedGameOptionValuesString()
+        {
+            var values = new List<int>();
+
+            var broadcastCheckBoxes = CheckBoxes.Where(cb => cb.BroadcastToLobby).ToList();
+            if (broadcastCheckBoxes.Count > 0)
+            {
+                bool[] checkboxValues = broadcastCheckBoxes.Select(cb => cb.Checked).ToArray();
+
+                List<byte> byteList = Conversions.BoolArrayIntoBytes(checkboxValues).ToList();
+                while (byteList.Count % 4 != 0)
+                    byteList.Add(0);
+                byte[] byteArray = byteList.ToArray();
+
+                for (int i = 0; i < byteArray.Length / 4; i++)
+                    values.Add(BinaryPrimitives.ReadInt32LittleEndian(byteArray.AsSpan(i * 4)));
+            }
+
+            var broadcastDropDowns = DropDowns.Where(dd => dd.BroadcastToLobby).ToList();
+            if (broadcastDropDowns.Count > 0)
+                values.AddRange(broadcastDropDowns.Select(dd => dd.SelectedIndex));
+
+            return values.Count > 0 ? string.Join(",", values) : string.Empty;
+        }
+
         protected DiscordHandler discordHandler;
 
         protected MapLoader MapLoader;
@@ -157,6 +181,8 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         protected ToolTip mapListTooltip;
         protected XNAClientDropDown ddGameModeMapFilter;
         protected XNALabel lblGameModeSelect;
+        protected XNAClientDropDown ddDifficulty;
+        protected XNALabel lblDifficulty;
         protected XNAContextMenu mapContextMenu;
         private XNAContextMenuItem toggleFavoriteItem;
 
@@ -188,6 +214,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         protected int UniqueGameID { get; set; }
         protected int SideCount { get; private set; }
         protected int RandomSelectorCount { get; private set; } = 1;
+        protected int PreviousSelectedDifficulty { get; set; }
 
         /// <summary>
         /// The maximum number of players allowed in this lobby.
@@ -199,6 +226,8 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         private readonly bool isMultiplayer = false;
 
         private MatchStatistics matchStatistics;
+
+        private bool gameProcessExitQueued;
 
         private bool disableGameOptionUpdateBroadcast = false;
 
@@ -216,6 +245,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         private XNAContextMenu loadSaveGameOptionsMenu { get; set; }
 
         private LoadOrSaveGameOptionPresetWindow loadOrSaveGameOptionPresetWindow;
+
+        /// <summary>Whether the game option preset window is open over the lobby.</summary>
+        public bool HasDialogOpen => loadOrSaveGameOptionPresetWindow?.Enabled == true;
 
         public override void Initialize()
         {
@@ -289,20 +321,21 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             toggleFavoriteItem = mapContextMenu.Items.First();
 
             mapContextMenu.AddItem("Copy Map Name".L10N("Client:Main:CopyMapName"),
-                selectAction: () => ClipboardService.SetText(Map?.Name));
+                selectAction: CopyMapNameToClipboard);
             mapContextMenu.AddItem("Copy Original Name".L10N("Client:Main:CopyOriginalMapName"),
-                selectAction: () => ClipboardService.SetText(Map?.UntranslatedName),
+                selectAction: CopyOriginalMapNameToClipboard,
                 visibilityChecker: () => Map?.UntranslatedName != Map?.Name);
             mapContextMenu.AddItem("Delete Map".L10N("Client:Main:DeleteMap"),
                 selectAction: DeleteMapConfirmation,
                 visibilityChecker: CanDeleteMap);
-            mapContextMenu.AddItem("Show in folder".L10N("Client:Main:ShowInFolder"),
+            mapContextMenu.AddItem("Show in Folder".L10N("Client:Main:ShowInFolder"),
                 selectAction: ShowInFolder);
 
             AddChild(mapContextMenu);
 
             XNAPanel rankHeader = new XNAPanel(WindowManager);
             rankHeader.BackgroundTexture = AssetLoader.LoadTexture("rank.png");
+            rankHeader.PanelBackgroundDrawMode = PanelBackgroundImageDrawMode.CENTERED; // don't stretch with HeaderHeight
             rankHeader.ClientRectangle = new Rectangle(0, 0, rankHeader.BackgroundTexture.Width,
                 19);
 
@@ -320,6 +353,21 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 ddGameModeMapFilter.AddItem(CreateGameFilterItem(gm.UIName, new GameModeMapFilter(GetGameModeMaps(gm))));
 
             lblGameModeSelect = FindChild<XNALabel>(nameof(lblGameModeSelect));
+
+            ddDifficulty = FindChild<XNAClientDropDown>(nameof(ddDifficulty), optional: true);
+            lblDifficulty = FindChild<XNALabel>(nameof(lblDifficulty), optional: true);
+
+            if (ddDifficulty != null)
+            {
+                // Hardcode difficulty items just in case someone tries something stupid.
+                ddDifficulty.Items.Clear();
+
+                foreach (string difficultyName in ProgramConstants.DIFFICULTY_NAMES)
+                    ddDifficulty.AddItem(difficultyName);
+
+                ddDifficulty.SelectedIndex = -1;
+                ddDifficulty.SelectedIndexChanged += DdDifficulty_SelectedIndexChanged;
+            }
 
             InitBtnMapSort();
 
@@ -389,7 +437,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
         private void InitializeGameOptionPresetUI()
         {
-            btnSaveLoadGameOptions = FindChild<XNAClientButton>(nameof(btnSaveLoadGameOptions), true);
+            btnSaveLoadGameOptions = FindChild<XNAClientButton>(nameof(btnSaveLoadGameOptions), optional: true);
 
             if (btnSaveLoadGameOptions != null)
             {
@@ -478,6 +526,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                     ChangeMap(updatedGameModeMap);
             }
 
+            RefreshGameModeFilter();
             ListMaps();
         }
 
@@ -486,7 +535,10 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             // If the currently selected map was removed, select a different one
             if (Map != null && Map.SHA1 == removedMap.SHA1)
             {
-                var availableMaps = GameModeMaps.Where(gmm => gmm.GameMode == GameMode).ToList();
+                var currentGameModeName = GameMode?.Name;
+                var availableMaps = GameModeMaps
+                    .Where(gmm => gmm.GameMode.Name == currentGameModeName)
+                    .ToList();
                 if (availableMaps.Any())
                 {
                     ChangeMap(availableMaps.First());
@@ -537,7 +589,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             GameModeMaps.Where(gmm => gmm.IsFavorite).ToList();
 
         private Func<List<GameModeMap>> GetGameModeMaps(GameMode gm) => () =>
-            GameModeMaps.Where(gmm => gmm.GameMode == gm).ToList();
+            GameModeMaps.Where(gmm => gmm.GameMode.Name == gm.Name).ToList();
 
         private void RefreshBtnPlayerExtraOptionsOpenTexture()
         {
@@ -625,9 +677,23 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             ListMaps();
 
             if (lbGameModeMapList.SelectedIndex == -1)
+            {
                 lbGameModeMapList.SelectedIndex = 0; // Select default GameModeMap
+                UpdateDifficultyDropdown();
+            }
             else
+            {
                 ChangeMap(GameModeMap);
+            }
+        }
+
+        protected void DdDifficulty_SelectedIndexChanged(object sender, EventArgs e)
+        {
+            if (ddDifficulty.SelectedIndex >= 0)
+                PreviousSelectedDifficulty = ddDifficulty.SelectedIndex;
+
+            OnGameOptionChanged();
+            SetMapLabels();
         }
 
         protected void BtnPlayerExtraOptions_LeftClick(object sender, EventArgs e)
@@ -638,9 +704,18 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 PlayerExtraOptionsPanel.Enable();
         }
 
-        protected void ApplyPlayerExtraOptions(string sender, string message)
+        protected virtual void ApplyPlayerExtraOptions(string sender, string message)
         {
-            var playerExtraOptions = PlayerExtraOptions.FromMessage(message);
+            PlayerExtraOptions playerExtraOptions;
+            try
+            {
+                playerExtraOptions = PlayerExtraOptions.FromMessage(message);
+            }
+            catch (Exception ex)
+            {
+                Logger.Log($"Ignoring invalid player extra options from {sender ?? "the host"}: {ex.Message}");
+                return;
+            }
 
             if (PlayerExtraOptionsPanel != null)
             {
@@ -751,7 +826,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 {
                     // Note: StatisticsManager.Statistics must be initialized to call `HasBeatCoOpMap()`. This means StatisticsWindow must be initialized before any lobbies extending GameLobbyBase.
                     if (StatisticsManager.Instance.HasBeatCoOpMap(gameModeMap.Map.UntranslatedName, gameModeMap.GameMode.UntranslatedUIName))
-                        rankItem.Texture = RankTextures[Math.Abs(2 - gameModeMap.CoopDifficultyLevel) + 1];
+                        rankItem.Texture = RankTextures[Math.Abs(2 - GetCurrentCoopDifficultyLevel()) + 1];
                     else
                         rankItem.Texture = RankTextures[0];
                 }
@@ -804,6 +879,38 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 LbGameModeMapList_SelectedIndexChanged();
         }
 
+        protected int GetCurrentCoopDifficultyLevel()
+        {
+            var gameMode = GameModeMap?.GameMode;
+
+            if (gameMode?.UseDifficultyDropDown != true || ddDifficulty == null || ddDifficulty.SelectedIndex < 0)
+            {
+                return GameModeMap?.CoopDifficultyLevel ?? 0;
+            }
+
+            return ddDifficulty.Items.Count - ddDifficulty.SelectedIndex - 1;
+        }
+
+        protected virtual void UpdateDifficultyDropdown()
+        {
+            bool enabled = GameModeMap?.GameMode?.UseDifficultyDropDown == true;
+
+            if (ddDifficulty != null)
+            {
+                ddDifficulty.AllowDropDown = enabled;
+
+                if (enabled && ddDifficulty.SelectedIndex < 0)
+                    ddDifficulty.SelectedIndex = PreviousSelectedDifficulty;
+                else if (!enabled)
+                    ddDifficulty.SelectedIndex = -1;
+            }
+
+            if (lblDifficulty != null)
+            {
+                lblDifficulty.TextColor = enabled ? UISettings.ActiveSettings.TextColor : UISettings.ActiveSettings.DisabledItemColor;
+            }
+        }
+
         protected abstract int GetDefaultMapRankIndex(GameModeMap gameModeMap);
 
         private void LbGameModeMapList_RightClick(object sender, EventArgs e)
@@ -838,6 +945,30 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
         private void ShowInFolder() => Map?.OpenContainingFolder();
 
+        private void CopyMapNameToClipboard()
+        {
+            try
+            {
+                ClipboardService.SetText(Map?.Name);
+            }
+            catch (Exception)
+            {
+                XNAMessageBox.Show(WindowManager, "Error".L10N("Client:Main:Error"), "Unable to copy map name to clipboard.".L10N("Client:Main:ClipboardCopyMapNameFailed"));
+            }
+        }
+
+        private void CopyOriginalMapNameToClipboard()
+        {
+            try
+            {
+                ClipboardService.SetText(Map?.UntranslatedName);
+            }
+            catch (Exception)
+            {
+                XNAMessageBox.Show(WindowManager, "Error".L10N("Client:Main:Error"), "Unable to copy map name to clipboard.".L10N("Client:Main:ClipboardCopyMapNameFailed"));
+            }
+        }
+
         private void MapPreviewBox_ToggleFavorite(object sender, EventArgs e) =>
             ToggleFavoriteMap();
 
@@ -867,10 +998,14 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         {
             try
             {
+                // GameMode below is read from the pre-delete snapshot; resolve the surviving
+                // map count by name against the post-delete snapshot that DeleteCustomMap publishes.
+                string currentGameModeName = GameMode?.Name;
                 MapLoader.DeleteCustomMap(GameModeMap);
 
                 tbMapSearch.Text = string.Empty;
-                if (GameMode.Maps.Count == 0)
+                bool currentGameModeHasMaps = GameModeMaps.Any(gmm => gmm.GameMode.Name == currentGameModeName);
+                if (!currentGameModeHasMaps)
                 {
                     // this will trigger another GameMode to be selected
                     GameModeMap = GameModeMaps.FirstOrDefault(gm => gm.GameMode.Maps.Count > 0);
@@ -930,14 +1065,13 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         {
             int totalPlayerCount = Players.Count(p => p.SideId < ddPlayerSides[0].Items.Count - 1)
                    + AIPlayers.Count;
-            List<Map> maps = GetMapList(totalPlayerCount);
-            if (maps.Count < 1)
+            List<GameModeMap> gameModeMaps = GetRandomGameModeMaps(totalPlayerCount);
+            if (gameModeMaps.Count < 1)
                 return;
 
-            int randomValue = random.Next(0, maps.Count);
-            bool isFavoriteMapsSelected = IsFavoriteMapsSelected();
-            GameModeMap = GameModeMaps.FirstOrDefault(gmm => (gmm.GameMode == GameMode || gmm.IsFavorite && isFavoriteMapsSelected) && gmm.Map == maps[randomValue]);
-            Logger.Log("PickRandomMap: Rolled " + randomValue + " out of " + maps.Count + ". Picked map: " + Map.Name);
+            int randomValue = random.Next(0, gameModeMaps.Count);
+            GameModeMap = gameModeMaps[randomValue];
+            Logger.Log("PickRandomMap: Rolled " + randomValue + " out of " + gameModeMaps.Count + ". Picked map: " + GameModeMap.Map.Name);
 
             ChangeMap(GameModeMap);
             tbMapSearch.Text = string.Empty;
@@ -945,32 +1079,21 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             ListMaps();
         }
 
-        private List<Map> GetMapList(int playerCount)
+        private List<GameModeMap> GetRandomGameModeMaps(int playerCount)
         {
-            List<Map> maps = IsFavoriteMapsSelected()
-                ? GetFavoriteGameModeMaps().Select(gameModeMap => gameModeMap.Map).ToList()
-                : GameMode?.Maps.ToList() ?? new List<Map>();
+            List<GameModeMap> gameModeMaps = IsFavoriteMapsSelected()
+                ? GetFavoriteGameModeMaps()
+                : GameModeMaps.Where(gmm => gmm.GameMode.Name == GameMode?.Name).ToList();
 
             if (playerCount != 1)
             {
+                gameModeMaps = gameModeMaps.Where(gmm => gmm.MaxPlayers == playerCount).ToList();
 
-                if (GameMode?.MaxPlayersOverride != null)
-                {
-                    // MaxPlayers have been overridden in GameMode. This means all maps in the game mode has the same MaxPlayers value
-                    if (playerCount != GameMode.MaxPlayersOverride)
-                        maps = [];
-                }
-                else
-                {
-                    // Maps could have different MaxPlayers values.
-                    maps = maps.Where(x => x.MaxPlayers == playerCount).ToList();
-                }
-
-                if (maps.Count < 1 && playerCount <= MAX_PLAYER_COUNT)
-                    return GetMapList(playerCount + 1);
+                if (gameModeMaps.Count < 1 && playerCount <= MAX_PLAYER_COUNT)
+                    return GetRandomGameModeMaps(playerCount + 1);
             }
 
-            return maps;
+            return gameModeMaps;
         }
 
         /// <summary>
@@ -1119,7 +1242,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 ddPlayerStart.ClientRectangle = new Rectangle(
                     ddPlayerTeam.Right + playerOptionHorizontalMargin,
                     ddPlayerName.Y, startWidth, DROP_DOWN_HEIGHT);
-                for (int j = 1; j < 9; j++)
+                for (int j = 1; j <= MAX_PLAYER_COUNT; j++)
                     ddPlayerStart.AddItem(j.ToString());
                 ddPlayerStart.AllowDropDown = false;
                 ddPlayerStart.SelectedIndexChanged += CopyPlayerDataFromUI;
@@ -1161,7 +1284,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             ReadINIForControl(lblStart);
             ReadINIForControl(lblTeam);
 
-            btnPlayerExtraOptionsOpen = FindChild<XNAClientButton>(nameof(btnPlayerExtraOptionsOpen), true);
+            btnPlayerExtraOptionsOpen = FindChild<XNAClientButton>(nameof(btnPlayerExtraOptionsOpen), optional: true);
 
             if (btnPlayerExtraOptionsOpen != null)
             {
@@ -1502,13 +1625,19 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 // Co-Op map disallowed side logic
 
                 foreach (int disallowedSideIndex in GameModeMap.CoopInfo.DisallowedPlayerSides)
-                    returnValue[disallowedSideIndex] = true;
+                {
+                    if (disallowedSideIndex >= 0 && disallowedSideIndex < SideCount)
+                        returnValue[disallowedSideIndex] = true;
+                }
             }
 
             if (GameMode != null)
             {
                 foreach (int disallowedSideIndex in GameMode.DisallowedPlayerSides)
-                    returnValue[disallowedSideIndex] = true;
+                {
+                    if (disallowedSideIndex >= 0 && disallowedSideIndex < SideCount)
+                        returnValue[disallowedSideIndex] = true;
+                }
             }
 
             foreach (var checkBox in CheckBoxes)
@@ -1611,16 +1740,11 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         }
 
         /// <summary>
-        /// Writes spawn.ini. Returns the player house info returned from the randomizer.
+        /// Resolves every player's house, randomizing sides, colors and starting
+        /// locations with the given generator.
         /// </summary>
-        private PlayerHouseInfo[] WriteSpawnIni(Random pseudoRandom)
+        private PlayerHouseInfo[] ResolveHouses(List<TeamStartMapping> teamStartMappings, Random pseudoRandom)
         {
-            Logger.Log("Writing spawn.ini");
-
-            FileInfo spawnerSettingsFile = SafePath.GetFile(ProgramConstants.GamePath, ProgramConstants.SPAWNER_SETTINGS);
-
-            spawnerSettingsFile.Delete();
-
             if (GameModeMap.IsCoop)
             {
                 foreach (PlayerInfo pInfo in Players)
@@ -1636,155 +1760,165 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 }
             }
 
-            var teamStartMappings = new List<TeamStartMapping>(0);
-            if (PlayerExtraOptionsPanel != null)
+            return Randomize(teamStartMappings, pseudoRandom);
+        }
+
+        private List<TeamStartMapping> GetTeamStartMappings()
+        {
+            if (PlayerExtraOptionsPanel == null)
+                return new List<TeamStartMapping>(0);
+
+            return PlayerExtraOptionsPanel.GetTeamStartMappings();
+        }
+
+        /// <summary>
+        /// Resolves the extra houses of a co-op map, picking a side for each house
+        /// whose side is random. Returns null when the map is not a co-op map.
+        /// </summary>
+        private CoopSetup ResolveCoopSetup(Random pseudoRandom)
+        {
+            if (!GameModeMap.IsCoop)
+                return null;
+
+            CoopHouse ResolveHouse(CoopHouseInfo house)
+                => new(house.Side == -1 ? pseudoRandom.Next(0, SideCount) : house.Side, house.Color, house.StartingLocation);
+
+            CoopMapInfo coopInfo = GameModeMap.CoopInfo;
+
+            // Allies are resolved before enemies so that random sides come out the same on every client.
+            List<CoopHouse> allyHouses = coopInfo.AllyHouses.Select(ResolveHouse).ToList();
+            List<CoopHouse> enemyHouses = coopInfo.EnemyHouses.Select(ResolveHouse).ToList();
+
+            return new CoopSetup
             {
-                teamStartMappings = PlayerExtraOptionsPanel.GetTeamStartMappings();
+                DifficultyLevel = GetCurrentCoopDifficultyLevel(),
+                AllyHouses = allyHouses,
+                EnemyHouses = enemyHouses,
+            };
+        }
+
+        /// <summary>
+        /// Builds the request that launches the game for the current lobby state.
+        /// </summary>
+        private MatchLaunchRequest BuildMatchRequest(PlayerHouseInfo[] houseInfos, List<TeamStartMapping> teamStartMappings,
+            CoopSetup coopSetup, Dictionary<int, int> stackedStartingWaypoints, IniFile spawnMap)
+        {
+            int GetTeamId(PlayerInfo player, PlayerHouseInfo houseInfo)
+            {
+                if (player.TeamId > 0)
+                    return player.TeamId;
+
+                return teamStartMappings.Find(mapping => mapping.StartingWaypoint == houseInfo.StartingWaypoint)?.TeamId ?? 0;
             }
 
-            PlayerHouseInfo[] houseInfos = Randomize(teamStartMappings, pseudoRandom);
+            int? GetStackedStartingWaypoint(int houseIndex)
+                => stackedStartingWaypoints.TryGetValue(houseIndex, out int waypoint) ? waypoint : null;
 
-            IniFile spawnIni = new IniFile(spawnerSettingsFile.FullName);
-
-            IniSection settings = new IniSection("Settings");
-
-            settings.SetStringValue("Name", ProgramConstants.PLAYERNAME);
-            settings.SetStringValue("Scenario", ProgramConstants.SPAWNMAP_INI);
-            settings.SetStringValue("UIGameMode", GameMode.UntranslatedUIName);
-            settings.SetStringValue("UIMapName", Map.UntranslatedName);
-
-            // needed for translation in game loading lobbies
-            if (Map.Official)
-                settings.SetStringValue("MapID", Map.BaseFilePath);
-
-            settings.SetIntValue("PlayerCount", Players.Count);
-            int myIndex = Players.FindIndex(c => c.Name == ProgramConstants.PLAYERNAME);
-            settings.SetIntValue("Side", houseInfos[myIndex].InternalSideIndex);
-            settings.SetBooleanValue("IsSpectator", houseInfos[myIndex].IsSpectator);
-            settings.SetIntValue("Color", houseInfos[myIndex].ColorIndex);
-            settings.SetStringValue("CustomLoadScreen", LoadingScreenController.GetLoadScreenName(houseInfos[myIndex].InternalSideIndex.ToString()));
-            settings.SetIntValue("AIPlayers", AIPlayers.Count);
-            settings.SetIntValue("Seed", RandomSeed);
-            if (GetPvPTeamCount() > 1)
-                settings.SetBooleanValue("CoachMode", true);
-            if (GetGameType() == GameType.Coop)
-                settings.SetBooleanValue("AutoSurrender", false);
-            spawnIni.AddSection(settings);
-            WriteSpawnIniAdditions(spawnIni);
-
-            foreach (GameLobbyCheckBox chkBox in CheckBoxes)
-                chkBox.ApplySpawnIniCode(spawnIni);
-
-            foreach (GameLobbyDropDown dd in DropDowns)
-                dd.ApplySpawnIniCode(spawnIni);
-
-            // Apply forced options from GameOptions.ini
-
-            List<string> forcedKeys = GameOptionsIni.GetSectionKeys("ForcedSpawnIniOptions");
-
-            if (forcedKeys != null)
-            {
-                foreach (string key in forcedKeys)
-                {
-                    spawnIni.SetStringValue("Settings", key,
-                        GameOptionsIni.GetStringValue("ForcedSpawnIniOptions", key, String.Empty));
-                }
-            }
-
-            GameMode.ApplySpawnIniCode(spawnIni); // Forced options from the game mode
-            Map.ApplySpawnIniCode(spawnIni, Players.Count + AIPlayers.Count,
-                AIPlayers.Count, GameModeMap.IsCoop, GameModeMap.CoopInfo, GameModeMap.CoopDifficultyLevel, pseudoRandom, SideCount); // Forced options from the map
-
-            // Player options
-
-            int otherId = 1;
+            var humans = new List<HumanHouse>(Players.Count);
 
             for (int pId = 0; pId < Players.Count; pId++)
             {
-                PlayerInfo pInfo = Players[pId];
-                PlayerHouseInfo pHouseInfo = houseInfos[pId];
+                PlayerInfo player = Players[pId];
+                PlayerHouseInfo houseInfo = houseInfos[pId];
 
-                if (pInfo.Name == ProgramConstants.PLAYERNAME)
-                    continue;
-
-                string sectionName = "Other" + otherId;
-
-                spawnIni.SetStringValue(sectionName, "Name", pInfo.Name);
-                spawnIni.SetIntValue(sectionName, "Side", pHouseInfo.InternalSideIndex);
-                spawnIni.SetBooleanValue(sectionName, "IsSpectator", pHouseInfo.IsSpectator);
-                spawnIni.SetIntValue(sectionName, "Color", pHouseInfo.ColorIndex);
-                spawnIni.SetStringValue(sectionName, "Ip", GetIPAddressForPlayer(pInfo));
-                spawnIni.SetIntValue(sectionName, "Port", pInfo.Port);
-
-                otherId++;
-            }
-
-            // The spawner assigns players to SpawnX houses based on their in-game color index
-            List<int> multiCmbIndexes = new List<int>();
-            var sortedColorList = MPColors.OrderBy(mpc => mpc.GameColorIndex).ToList();
-
-            for (int cId = 0; cId < sortedColorList.Count; cId++)
-            {
-                for (int pId = 0; pId < Players.Count; pId++)
+                humans.Add(new HumanHouse
                 {
-                    if (houseInfos[pId].ColorIndex == sortedColorList[cId].GameColorIndex)
-                        multiCmbIndexes.Add(pId);
-                }
+                    Name = player.Name,
+                    InternalSideIndex = houseInfo.InternalSideIndex,
+                    ColorIndex = houseInfo.ColorIndex,
+                    StartingWaypoint = houseInfo.StartingWaypoint,
+                    StackedStartingWaypoint = GetStackedStartingWaypoint(pId),
+                    TeamId = GetTeamId(player, houseInfo),
+                    IsSpectator = houseInfo.IsSpectator,
+                    IpAddress = player.Name == ProgramConstants.PLAYERNAME ? string.Empty : GetIPAddressForPlayer(player),
+                    Port = player.Port,
+                });
             }
 
-            if (AIPlayers.Count > 0)
-            {
-                for (int aiId = 0; aiId < AIPlayers.Count; aiId++)
-                {
-                    int multiId = multiCmbIndexes.Count + aiId + 1;
-
-                    string keyName = "Multi" + multiId;
-
-                    spawnIni.SetIntValue("HouseHandicaps", keyName, AIPlayers[aiId].HouseHandicapAILevel);
-                    spawnIni.SetIntValue("HouseCountries", keyName, houseInfos[Players.Count + aiId].InternalSideIndex);
-                    spawnIni.SetIntValue("HouseColors", keyName, houseInfos[Players.Count + aiId].ColorIndex);
-                }
-            }
-
-            for (int multiId = 0; multiId < multiCmbIndexes.Count; multiId++)
-            {
-                int pIndex = multiCmbIndexes[multiId];
-                if (houseInfos[pIndex].IsSpectator)
-                    spawnIni.SetBooleanValue("IsSpectator", "Multi" + (multiId + 1), true);
-            }
-
-            // Write alliances, the code is pretty big so let's take it to another class
-            AllianceHolder.WriteInfoToSpawnIni(Players, AIPlayers, multiCmbIndexes, houseInfos.ToList(), teamStartMappings, spawnIni);
-
-            for (int pId = 0; pId < Players.Count; pId++)
-            {
-                int startingWaypoint = houseInfos[multiCmbIndexes[pId]].StartingWaypoint;
-
-                // -1 means no starting location at all - let the game itself pick the starting location
-                // using its own logic
-                if (startingWaypoint > -1)
-                {
-                    int multiIndex = pId + 1;
-                    spawnIni.SetIntValue("SpawnLocations", "Multi" + multiIndex,
-                        startingWaypoint);
-                }
-            }
+            var aiHouses = new List<AIHouse>(AIPlayers.Count);
 
             for (int aiId = 0; aiId < AIPlayers.Count; aiId++)
             {
-                int startingWaypoint = houseInfos[Players.Count + aiId].StartingWaypoint;
+                PlayerInfo aiPlayer = AIPlayers[aiId];
+                PlayerHouseInfo houseInfo = houseInfos[Players.Count + aiId];
 
-                if (startingWaypoint > -1)
+                aiHouses.Add(new AIHouse
                 {
-                    int multiIndex = Players.Count + aiId + 1;
-                    spawnIni.SetIntValue("SpawnLocations", "Multi" + multiIndex,
-                        startingWaypoint);
-                }
+                    InternalSideIndex = houseInfo.InternalSideIndex,
+                    ColorIndex = houseInfo.ColorIndex,
+                    StartingWaypoint = houseInfo.StartingWaypoint,
+                    StackedStartingWaypoint = GetStackedStartingWaypoint(Players.Count + aiId),
+                    TeamId = GetTeamId(aiPlayer, houseInfo),
+                    HandicapLevel = aiPlayer.HouseHandicapAILevel,
+                });
             }
 
-            spawnIni.WriteIniFile();
+            int localIndex = Players.FindIndex(c => c.Name == ProgramConstants.PLAYERNAME);
+            List<SpawnOptionLayer> optionLayers = GetSpawnOptionLayers();
 
-            return houseInfos;
+            return new MatchLaunchRequest
+            {
+                SpawnMap = spawnMap,
+                LocalPlayerName = ProgramConstants.PLAYERNAME,
+                Humans = humans,
+                AIs = aiHouses,
+                ColorOrder = MPColors.OrderBy(mpc => mpc.GameColorIndex).Select(mpc => mpc.GameColorIndex).ToList(),
+                Seed = RandomSeed,
+                UIGameMode = GameMode.UntranslatedUIName,
+                UIMapName = Map.UntranslatedName,
+                // needed for translation in game loading lobbies
+                MapID = Map.Official ? Map.BaseFilePath : null,
+                CustomLoadScreen = LoadingScreenController.GetLoadScreenName(houseInfos[localIndex].InternalSideIndex.ToString()),
+                CoachMode = GetPvPTeamCount() > 1,
+                DisableAutoSurrender = GetGameType() == GameType.Coop,
+                CoopDifficultyLevel = GetCurrentCoopDifficultyLevel(),
+                Network = GetMatchNetwork(),
+                OptionLayers = optionLayers,
+                MapSettings = new MatchMapSettings
+                {
+                    Credits = Map.Credits != -1 ? Map.Credits : null,
+                    UnitCount = Map.UnitCount != -1 ? Map.UnitCount : null,
+                    NeutralHouseColor = Map.NeutralHouseColor > -1 ? Map.NeutralHouseColor : null,
+                    SpecialHouseColor = Map.SpecialHouseColor > -1 ? Map.SpecialHouseColor : null,
+                    Bases = Map.Bases > -1 ? Convert.ToBoolean(Map.Bases) : null,
+                },
+                Coop = coopSetup,
+                MapSHA1 = Map.SHA1,
+                BroadcastedGameOptionValues = GetPackedGameOptionValuesString(),
+                Recording = ReplayManager.CreateRecording(optionLayers, Map.UntranslatedName),
+            };
+        }
+
+        /// <summary>
+        /// Returns the mod-defined spawn.ini settings in the order they are applied:
+        /// the lobby's options, then the options forced globally, by the game mode and by the map.
+        /// </summary>
+        private List<SpawnOptionLayer> GetSpawnOptionLayers()
+        {
+            static List<SpawnOption> ToSpawnOptions(IEnumerable<KeyValuePair<string, string>> options)
+                => options.Select(option => new SpawnOption(option.Key, option.Value)).ToList();
+
+            var lobbyOptions = new List<SpawnOption>();
+
+            foreach (IGameSessionSetting setting in CheckBoxes.Cast<IGameSessionSetting>().Concat(DropDowns))
+            {
+                if (setting.TryGetSpawnIniOption(out string key, out string value))
+                    lobbyOptions.Add(new SpawnOption(key, value));
+            }
+
+            const string forcedOptionsSection = "ForcedSpawnIniOptions";
+            List<string> forcedKeys = GameOptionsIni.GetSectionKeys(forcedOptionsSection) ?? new List<string>(0);
+            List<SpawnOption> forcedOptions = forcedKeys
+                .Select(key => new SpawnOption(key, GameOptionsIni.GetStringValue(forcedOptionsSection, key, string.Empty)))
+                .ToList();
+
+            return
+            [
+                new SpawnOptionLayer("Game options", lobbyOptions),
+                new SpawnOptionLayer("GameOptions.ini [" + forcedOptionsSection + "]", forcedOptions),
+                new SpawnOptionLayer("Game mode " + GameMode.Name, ToSpawnOptions(GameMode.GetForcedSpawnIniOptions())),
+                new SpawnOptionLayer("Map " + Map.UntranslatedName, ToSpawnOptions(Map.GetForcedSpawnIniOptions())),
+            ];
         }
 
         /// <summary>
@@ -1829,15 +1963,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         protected virtual string GetIPAddressForPlayer(PlayerInfo player) => "0.0.0.0";
 
         /// <summary>
-        /// Override this in a derived class to write game lobby specific code to
-        /// spawn.ini. For example, CnCNet game lobbies should write tunnel info
-        /// in this method.
+        /// Returns the network settings the game uses, or null for a local game.
         /// </summary>
-        /// <param name="iniFile">The spawn INI file.</param>
-        protected virtual void WriteSpawnIniAdditions(IniFile iniFile)
-        {
-            // Do nothing by default
-        }
+        protected virtual MatchNetwork GetMatchNetwork() => null;
 
         private void InitializeMatchStatistics(PlayerHouseInfo[] houseInfos)
         {
@@ -1884,16 +2012,13 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         }
 
         /// <summary>
-        /// Writes spawnmap.ini.
+        /// Builds the contents of spawnmap.ini and copies the map's supplemental files.
         /// </summary>
-        private void WriteMap(PlayerHouseInfo[] houseInfos, Random pseudoRandom)
+        /// <param name="stackedStartingWaypoints">The waypoints given to houses that share
+        /// a starting location, by house index.</param>
+        private IniFile BuildSpawnMap(PlayerHouseInfo[] houseInfos, Random pseudoRandom, out Dictionary<int, int> stackedStartingWaypoints)
         {
-            FileInfo spawnMapIniFile = SafePath.GetFile(ProgramConstants.GamePath, ProgramConstants.SPAWNMAP_INI);
-
             DeleteSupplementalMapFiles();
-            spawnMapIniFile.Delete();
-
-            Logger.Log("Writing map.");
 
             Logger.Log("Loading map INI from " + Map.CompleteFilePath);
 
@@ -1918,8 +2043,25 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 // Theoretically it can be useful for some singleplayer campaign tracking
                 // But it isn't currently used by any CnCNet game or mod
                 // The code below only applies to the single player case
-                string mapIniFileName = Path.GetFileName(mapIni.FileName);
+                string mapIniFileName = Path.GetFileName(mapIni.FilePath);
                 mapIni.SetStringValue("Basic", "OriginalFilename", mapIniFileName);
+            }
+
+            if (GameMode.UseDifficultyDropDown == true && ddDifficulty != null && ddDifficulty.SelectedIndex >= 0)
+            { 
+                var filePath = string.Empty;
+
+                try
+                {
+                    filePath = ClientConfiguration.Instance.CoopDifficultyINIPaths[ddDifficulty.SelectedIndex];
+                }
+                catch (IndexOutOfRangeException)
+                {
+                    Logger.Log($"CoopDifficultyINIPaths does not contain file path for difficulty index {ddDifficulty.SelectedIndex}");
+                }
+
+                IniFile difficultyIni = new IniFile(filePath);
+                MapCodeHelper.ApplyMapCode(mapIni, difficultyIni);
             }
 
             foreach (GameLobbyCheckBox checkBox in CheckBoxes)
@@ -1932,9 +2074,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
             CopySupplementalMapFiles(mapIni);
 
-            ManipulateStartingLocations(mapIni, houseInfos);
+            stackedStartingWaypoints = ResolveStackedStartingLocations(mapIni, houseInfos);
 
-            mapIni.WriteIniFile(spawnMapIniFile.FullName);
+            return mapIni;
         }
 
         /// <summary>
@@ -1947,7 +2089,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         /// <param name="mapIni"></param>
         private void CopySupplementalMapFiles(IniFile mapIni)
         {
-            var mapFileInfo = new FileInfo(mapIni.FileName);
+            var mapFileInfo = new FileInfo(mapIni.FilePath);
             string mapFileBaseName = Path.GetFileNameWithoutExtension(mapFileInfo.Name);
 
             IEnumerable<string> supplementalMapFiles = GetSupplementalMapFiles(mapFileInfo.DirectoryName, mapFileBaseName).ToList();
@@ -2018,17 +2160,23 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 .Where(f => supplementalMapFileNames.Contains(Path.GetFileName(f)));
         }
 
-        private void ManipulateStartingLocations(IniFile mapIni, PlayerHouseInfo[] houseInfos)
+        /// <summary>
+        /// Makes room on the map for houses that share a starting location.
+        /// Returns the waypoint given to each such house, by house index.
+        /// </summary>
+        private Dictionary<int, int> ResolveStackedStartingLocations(IniFile mapIni, PlayerHouseInfo[] houseInfos)
         {
+            var stackedStartingWaypoints = new Dictionary<int, int>();
+
             if (RemoveStartingLocations)
             {
                 if (GameModeMap.EnforceMaxPlayers)
-                    return;
+                    return stackedStartingWaypoints;
 
                 // All random starting locations given by the game
                 IniSection waypointSection = mapIni.GetSection("Waypoints");
                 if (waypointSection == null)
-                    return;
+                    return stackedStartingWaypoints;
 
                 // TODO implement IniSection.RemoveKey in Rampastring.Tools, then
                 // remove implementation that depends on internal implementation
@@ -2078,16 +2226,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             // so that unused starting locations are removed and made to point at used
             // starting locations
             if (!stackedStartingLocations)
-                return;
-
-            // We also need to modify spawn.ini because WriteSpawnIni
-            // doesn't handle stacked positions.
-            // We could move this code there, but then we'd have to process
-            // the stacked locations in two places (here and in WriteSpawnIni)
-            // because we'd need to modify the map anyway.
-            // Not sure whether having it like this or in WriteSpawnIni
-            // is better, but this implementation is quicker to write for now.
-            IniFile spawnIni = new IniFile(SafePath.CombineFilePath(ProgramConstants.GamePath, ProgramConstants.SPAWNER_SETTINGS));
+                return stackedStartingWaypoints;
 
             // For each player, check if they're sharing the starting location
             // with someone else
@@ -2112,40 +2251,103 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                         }
                     }
 
-                    houseInfo.StartingWaypoint = unusedLocation;
                     mapIni.SetIntValue("Waypoints", unusedLocation.ToString(),
                         mapIni.GetIntValue("Waypoints", houseInfo.RealStartingWaypoint.ToString(), 0));
-                    spawnIni.SetIntValue("SpawnLocations", $"Multi{pId + 1}", unusedLocation);
+                    stackedStartingWaypoints[pId] = unusedLocation;
                 }
             }
 
-            spawnIni.WriteIniFile();
+            return stackedStartingWaypoints;
         }
 
         /// <summary>
-        /// Writes spawn.ini, writes the map file, initializes statistics and
+        /// Builds the launch request, writes the spawn files, initializes statistics and
         /// starts the game process.
         /// </summary>
         protected virtual void StartGame()
         {
+            // Every client draws from this generator in the same order, so the order of the calls below matters.
             Random pseudoRandom = new Random(RandomSeed);
 
-            PlayerHouseInfo[] houseInfos = WriteSpawnIni(pseudoRandom);
+            List<TeamStartMapping> teamStartMappings = GetTeamStartMappings();
+            PlayerHouseInfo[] houseInfos = ResolveHouses(teamStartMappings, pseudoRandom);
+            CoopSetup coopSetup = ResolveCoopSetup(pseudoRandom);
             InitializeMatchStatistics(houseInfos);
-            WriteMap(houseInfos, pseudoRandom);
+            IniFile spawnMap = BuildSpawnMap(houseInfos, pseudoRandom, out Dictionary<int, int> stackedStartingWaypoints);
 
-            GameProcessLogic.GameProcessExited += GameProcessExited_Callback;
+            MatchLaunchRequest request = BuildMatchRequest(houseInfos, teamStartMappings, coopSetup, stackedStartingWaypoints, spawnMap);
 
-            GameProcessLogic.StartGameProcess(WindowManager);
+            // Multiplayer matches can be saved, so keep their request until we know whether they were.
+            DateTime launchedAt = DateTime.Now;
+
+            if (isMultiplayer)
+                SavedMatchStore.RecordLaunch(request);
+
+            LaunchResult result = GameSessionManager.Launcher.Launch(request);
+
+            if (result.Succeeded)
+            {
+                result.Session.WhenEnded(_ =>
+                {
+                    if (isMultiplayer)
+                        SavedMatchStore.CompletePending(launchedAt);
+
+                    GameProcessExited_Callback();
+                });
+            }
+            else
+            {
+                LaunchErrorMessage.Show(WindowManager, result);
+
+                if (isMultiplayer)
+                    SavedMatchStore.CompletePending(launchedAt);
+
+                // A game that didn't start is cleaned up as if it had exited.
+                matchStatistics = null;
+                GameProcessExited_Callback();
+            }
+
             UpdateDiscordPresence(true);
         }
 
-        private void GameProcessExited_Callback() => AddCallback(new Action(GameProcessExited), null);
+        /// <summary>Starts the game, showing a lobby notice instead of crashing the client if that fails.</summary>
+        protected void StartGameOrShowError()
+        {
+            gameProcessExitQueued = false;
+
+            try
+            {
+                StartGame();
+            }
+            catch (Exception ex)
+            {
+                HandleGameStartFailure(ex);
+            }
+        }
+
+        private void HandleGameStartFailure(Exception ex)
+        {
+            Logger.Log($"Launching the game failed: {ex}");
+
+            // A game process that started, or whose exit is already queued, runs GameProcessExited by itself.
+            if (GameSessionManager.IsGameRunning || gameProcessExitQueued)
+                return;
+
+            // No match was played, so keep it out of the statistics.
+            matchStatistics = null;
+            GameProcessExited();
+
+            AddNotice(string.Format("Failed to launch the game: {0}".L10N("Client:Main:GameLaunchFailed"), ex.Message), Color.Red);
+        }
+
+        private void GameProcessExited_Callback()
+        {
+            gameProcessExitQueued = true;
+            AddCallback(new Action(GameProcessExited), null);
+        }
 
         protected virtual void GameProcessExited()
         {
-            GameProcessLogic.GameProcessExited -= GameProcessExited_Callback;
-
             Logger.Log("GameProcessExited: Parsing statistics.");
 
             matchStatistics?.ParseStatistics(ProgramConstants.GamePath, ClientConfiguration.Instance.LocalGame, false);
@@ -2154,11 +2356,16 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
             StatisticsManager.Instance.AddMatchAndSaveDatabase(true, matchStatistics);
 
+            // Clear the saved match so a later call of this method without a new StartGame doesn't add it to the statistics database again
+            matchStatistics = null;
+
             ClearReadyStatuses();
 
             CopyPlayerDataToUI();
 
             UpdateDiscordPresence(true);
+
+            ReplayManager.Prune();
         }
 
         /// <summary>
@@ -2175,6 +2382,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 ClearReadyStatuses();
 
             var oldSideId = Players.Find(p => p.Name == ProgramConstants.PLAYERNAME)?.SideId;
+
+            if (Players.Count > MAX_PLAYER_COUNT)
+                throw new Exception($"Player count exceeds maximum of {MAX_PLAYER_COUNT}. How could this happen?");
 
             for (int pId = 0; pId < Players.Count; pId++)
             {
@@ -2280,6 +2490,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
             bool allowOptionsChange = AllowPlayerOptionsChange();
             var playerExtraOptions = GetPlayerExtraOptions();
+
+            if (Players.Count > MAX_PLAYER_COUNT)
+                throw new Exception($"Player count exceeds maximum of {MAX_PLAYER_COUNT}. How could this happen?");
 
             // Human players
             for (int pId = 0; pId < Players.Count; pId++)
@@ -2425,6 +2638,11 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             lblMapAuthor.Text = "By".L10N("Client:Main:AuthorBy") + " " + Renderer.GetSafeString(Map.Author, lblMapAuthor.FontIndex);
             lblGameMode.Text = "Game mode:".L10N("Client:Main:GameModeLabel") + " " + GameMode.UIName;
             lblMapSize.Text = "Size:".L10N("Client:Main:MapSize") + " " + Map.GetSizeString();
+
+            if (GameMode.UseDifficultyDropDown == true && ddDifficulty != null && ddDifficulty.SelectedIndex >= 0)
+            {
+                lblGameMode.Text += " (" + "Difficulty:".L10N("Client:Main:DifficultyLabel") + " " + ddDifficulty.SelectedItem.Text + ")";
+            }
         }
 
         /// <summary>
@@ -2443,6 +2661,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             {
                 MapPreviewBox.GameModeMap = null;
                 OnGameOptionChanged();
+                UpdateDifficultyDropdown();
                 return;
             }
 
@@ -2454,6 +2673,8 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
             foreach (var checkBox in CheckBoxes)
                 checkBox.AllowChecking = true;
+
+            UpdateDifficultyDropdown();
 
             // We could either pass the CheckBoxes and DropDowns of this class
             // to the Map and GameMode instances and let them apply their forced
@@ -2544,7 +2765,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 // Co-Op map disallowed color logic
                 foreach (int disallowedColorIndex in GameModeMap.CoopInfo.DisallowedPlayerColors)
                 {
-                    if (disallowedColorIndex >= MPColors.Count)
+                    if (disallowedColorIndex < 0 || disallowedColorIndex >= MPColors.Count)
                         continue;
 
                     foreach (var ddColor in ddPlayerColors)
@@ -2647,13 +2868,13 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
             foreach (GameLobbyCheckBox checkBox in CheckBoxes)
             {
-                if (checkBox.AllowScoring)
+                if (!checkBox.AllowScoring)
                     return Rank.None;
             }
-            
+
             foreach (GameLobbyDropDown dropDown in DropDowns)
             {
-                if (dropDown.AllowScoring)
+                if (!dropDown.AllowScoring)
                     return Rank.None;
             }
 

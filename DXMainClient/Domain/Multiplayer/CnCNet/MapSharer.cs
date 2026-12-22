@@ -2,9 +2,8 @@
 using System.Collections.Generic;
 using System.Text;
 using System.IO;
-using System.Net;
-using System.Collections.Specialized;
 using System.Globalization;
+using System.Net.Http;
 using System.Threading;
 using Rampastring.Tools;
 using ClientCore;
@@ -32,6 +31,7 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
         public static event EventHandler<SHA1EventArgs> MapDownloadStarted;
 
         private volatile static List<string> MapDownloadQueue = new List<string>();
+        private static readonly Dictionary<string, string> MapDownloadNames = new Dictionary<string, string>();
         private volatile static List<Map> MapUploadQueue = new List<Map>();
         private volatile static List<string> UploadedMaps = new List<string>();
 
@@ -39,6 +39,28 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
 
         private const int DOWNLOAD_TIMEOUT = 100000; // In milliseconds
         private const int UPLOAD_TIMEOUT = 100000; // In milliseconds
+        private const int MAX_MAP_ARCHIVE_FILE_COUNT = 4; // Maximum number of files inside a downloaded map's zip archive
+        private const long MAX_MAP_ARCHIVE_UNCOMPRESSED_SIZE = 64L * 1024 * 1024; // In bytes, total of all files once extracted
+
+        private const int SHA1_HASH_SIZE_IN_BYTES = 20; // Same as SHA1.HashSizeInBytes, which is only available from .NET 7
+
+        /// <summary>
+        /// Returns true if the string is a hex-encoded SHA1 hash, making it safe in file paths and URLs.
+        /// </summary>
+        public static bool IsValidSHA1(string sha1) =>
+            sha1 != null && sha1.Length == 2 * SHA1_HASH_SIZE_IN_BYTES && sha1.All(Uri.IsHexDigit);
+
+        /// <summary>
+        /// Returns true if the map with the given SHA1 has already been successfully uploaded.
+        /// </summary>
+        /// <param name="sha1">The SHA1 of the map.</param>
+        public static bool IsMapUploaded(string sha1)
+        {
+            lock (locker)
+            {
+                return UploadedMaps.Contains(sha1);
+            }
+        }
 
         /// <summary>
         /// Adds a map into the CnCNet map upload queue.
@@ -76,6 +98,23 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
             Map map = (Map)mapGameArray[0];
             string myGameId = (string)mapGameArray[1];
 
+            while (map != null)
+            {
+                UploadSingle(map, myGameId);
+
+                lock (locker)
+                {
+                    MapUploadQueue.Remove(map);
+                    map = MapUploadQueue.Count > 0 ? MapUploadQueue[0] : null;
+                }
+
+                if (map != null)
+                    Logger.Log("MapSharer: There are additional maps in the queue.");
+            }
+        }
+
+        private static void UploadSingle(Map map, string myGameId)
+        {
             MapUploadStarted?.Invoke(null, new MapEventArgs(map));
 
             Logger.Log("MapSharer: Starting upload of " + map.BaseFilePath);
@@ -91,12 +130,12 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
 
             if (success)
             {
-                MapUploadComplete?.Invoke(null, new MapEventArgs(map));
-
                 lock (locker)
                 {
                     UploadedMaps.Add(map.SHA1);
                 }
+
+                MapUploadComplete?.Invoke(null, new MapEventArgs(map));
 
                 Logger.Log("MapSharer: Uploading map " + map.BaseFilePath + " completed succesfully.");
             }
@@ -106,30 +145,10 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
 
                 Logger.Log("MapSharer: Uploading map " + map.BaseFilePath + " failed! Returned message: " + message);
             }
-
-            lock (locker)
-            {
-                MapUploadQueue.Remove(map);
-
-                if (MapUploadQueue.Count > 0)
-                {
-                    Map nextMap = MapUploadQueue[0];
-
-                    object[] array = new object[2];
-                    array[0] = nextMap;
-                    array[1] = myGameId;
-
-                    Logger.Log("MapSharer: There are additional maps in the queue.");
-
-                    Upload(array);
-                }
-            }
         }
 
         private static string MapUpload(string _URL, Map map, string gameName, out bool success)
         {
-            ServicePointManager.Expect100Continue = false;
-
             FileInfo zipFile = SafePath.GetFile(ProgramConstants.GamePath, "Maps", "Custom", FormattableString.Invariant($"{map.SHA1}.zip"));
 
             if (zipFile.Exists) zipFile.Delete();
@@ -174,12 +193,7 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
 
                     files.Add(file);
 
-                    NameValueCollection values = new NameValueCollection
-                {
-                    { "game", gameName.ToLower() },
-                };
-
-                    byte[] responseArray = UploadFiles(_URL, files, values);
+                    byte[] responseArray = UploadFiles(_URL, files, gameName.ToLower());
                     string response = Encoding.UTF8.GetString(responseArray);
 
                     if (!response.Contains("Upload succeeded!"))
@@ -202,75 +216,20 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
             }
         }
 
-        private static void CopyStream(Stream input, Stream output)
+        private static byte[] UploadFiles(string address, List<FileToUpload> files, string gameName)
         {
-            byte[] buffer = new byte[32768];
-            int read;
-            while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+            using var content = new MultipartFormDataContent();
+
+            content.Add(new StringContent(gameName), "game");
+
+            foreach (FileToUpload file in files)
             {
-                output.Write(buffer, 0, read);
-            }
-        }
-
-        private static byte[] UploadFiles(string address, List<FileToUpload> files, NameValueCollection values)
-        {
-            WebRequest request = WebRequest.Create(address);
-            request.Timeout = UPLOAD_TIMEOUT;
-            request.Method = "POST";
-            string boundary = "---------------------------" + DateTime.Now.Ticks.ToString("x", NumberFormatInfo.InvariantInfo);
-            request.ContentType = "multipart/form-data; boundary=" + boundary;
-            boundary = "--" + boundary;
-
-            using (Stream requestStream = request.GetRequestStream())
-            {
-                // Write the values
-                foreach (string name in values.Keys)
-                {
-                    byte[] buffer = Encoding.ASCII.GetBytes(boundary + Environment.NewLine);
-                    requestStream.Write(buffer, 0, buffer.Length);
-
-                    buffer = Encoding.ASCII.GetBytes(string.Format("Content-Disposition: form-data; name=\"{0}\"{1}{1}", name, Environment.NewLine));
-                    requestStream.Write(buffer, 0, buffer.Length);
-
-                    buffer = Encoding.UTF8.GetBytes(values[name] + Environment.NewLine);
-                    requestStream.Write(buffer, 0, buffer.Length);
-                }
-
-                // Write the files
-                foreach (FileToUpload file in files)
-                {
-                    var buffer = Encoding.ASCII.GetBytes(boundary + Environment.NewLine);
-                    requestStream.Write(buffer, 0, buffer.Length);
-
-                    buffer = Encoding.UTF8.GetBytes(string.Format("Content-Disposition: form-data; name=\"{0}\"; filename=\"{1}\"{2}", file.Name, file.Filename, Environment.NewLine));
-                    requestStream.Write(buffer, 0, buffer.Length);
-
-                    buffer = Encoding.ASCII.GetBytes(string.Format("Content-Type: {0}{1}{1}", file.ContentType, Environment.NewLine));
-                    requestStream.Write(buffer, 0, buffer.Length);
-
-                    CopyStream(file.Stream, requestStream);
-
-                    buffer = Encoding.ASCII.GetBytes(Environment.NewLine);
-                    requestStream.Write(buffer, 0, buffer.Length);
-                }
-
-                byte[] boundaryBuffer = Encoding.ASCII.GetBytes(boundary + "--");
-                requestStream.Write(boundaryBuffer, 0, boundaryBuffer.Length);
+                var streamContent = new StreamContent(file.Stream);
+                streamContent.Headers.TryAddWithoutValidation("Content-Type", file.ContentType);
+                content.Add(streamContent, file.Name, file.Filename);
             }
 
-            using (WebResponse response = request.GetResponse())
-            {
-                using (Stream responseStream = response.GetResponseStream())
-                {
-                    using (MemoryStream stream = new MemoryStream())
-                    {
-
-                        CopyStream(responseStream, stream);
-
-                        return stream.ToArray();
-                    }
-                }
-            }
+            return new TimedHttpClient(UPLOAD_TIMEOUT).Post(address, content);
         }
 
         private static void CreateZipFile(string file, string zipName)
@@ -284,15 +243,84 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
         {
             using ZipArchive zipArchive = ZipFile.OpenRead(zipFile);
 
-            // here, we extract every entry, but we could extract conditionally
-            // based on entry name, size, date, checkbox status, etc.  
-            zipArchive.ExtractToDirectory(destDir);
+            if (zipArchive.Entries.Count > MAX_MAP_ARCHIVE_FILE_COUNT)
+            {
+                throw new InvalidDataException($"The map archive contains more than {MAX_MAP_ARCHIVE_FILE_COUNT} files.");
+            }
+
+            if (zipArchive.Entries.Sum(entry => entry.Length) > MAX_MAP_ARCHIVE_UNCOMPRESSED_SIZE)
+            {
+                throw new InvalidDataException($"The map archive is larger than {MAX_MAP_ARCHIVE_UNCOMPRESSED_SIZE} bytes when extracted.");
+            }
+
+            // The sizes checked above come from the archive's headers, which .NET Framework does not
+            // check against the real data, so count the bytes actually written as well.
+            string destRoot = Path.GetFullPath(destDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            var writtenFiles = new List<string>();
+            long bytesLeft = MAX_MAP_ARCHIVE_UNCOMPRESSED_SIZE;
+            byte[] buffer = new byte[81920];
+
+            try
+            {
+                foreach (ZipArchiveEntry entry in zipArchive.Entries)
+                {
+                    string destPath = Path.GetFullPath(Path.Combine(destRoot, entry.FullName));
+
+                    if (!destPath.StartsWith(destRoot, StringComparison.OrdinalIgnoreCase))
+                        throw new IOException($"The map archive entry {entry.FullName} is outside the destination directory.");
+
+                    // Directory entries have no name
+                    if (entry.Name.Length == 0)
+                    {
+                        Directory.CreateDirectory(destPath);
+                        continue;
+                    }
+
+                    Directory.CreateDirectory(Path.GetDirectoryName(destPath));
+
+                    using Stream input = entry.Open();
+                    using var output = new FileStream(destPath, FileMode.CreateNew, FileAccess.Write);
+                    writtenFiles.Add(destPath);
+
+                    int read;
+                    while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        bytesLeft -= read;
+                        if (bytesLeft < 0)
+                            throw new InvalidDataException($"The map archive is larger than {MAX_MAP_ARCHIVE_UNCOMPRESSED_SIZE} bytes when extracted.");
+
+                        output.Write(buffer, 0, read);
+                    }
+                }
+            }
+            catch
+            {
+                foreach (string file in writtenFiles)
+                {
+                    try
+                    {
+                        File.Delete(file);
+                    }
+                    catch (Exception ex)
+                    {
+                        Logger.Log("MapSharer: Failed to delete " + file + ": " + ex.Message);
+                    }
+                }
+
+                throw;
+            }
 
             return zipArchive.Entries.FirstOrDefault()?.Name;
         }
 
         public static void DownloadMap(string sha1, string myGame, string mapName)
         {
+            if (!IsValidSHA1(sha1))
+            {
+                Logger.Log("MapSharer: Refusing to download a map with an invalid SHA1: " + sha1);
+                return;
+            }
+
             lock (locker)
             {
                 if (MapDownloadQueue.Contains(sha1))
@@ -302,6 +330,7 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
                 }
 
                 MapDownloadQueue.Add(sha1);
+                MapDownloadNames[sha1] = mapName;
 
                 if (MapDownloadQueue.Count == 1)
                 {
@@ -324,6 +353,27 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
             string myGameId = (string)sha1AndGame[1];
             string mapName = (string)sha1AndGame[2];
 
+            while (sha1 != null)
+            {
+                DownloadSingle(sha1, myGameId, mapName);
+
+                lock (locker)
+                {
+                    MapDownloadQueue.Remove(sha1);
+                    MapDownloadNames.Remove(sha1);
+                    sha1 = MapDownloadQueue.Count > 0 ? MapDownloadQueue[0] : null;
+
+                    if (sha1 != null)
+                        mapName = MapDownloadNames[sha1];
+                }
+
+                if (sha1 != null)
+                    Logger.Log("MapSharer: Continuing custom map downloads.");
+            }
+        }
+
+        private static void DownloadSingle(string sha1, string myGameId, string mapName)
+        {
             Logger.Log("MapSharer: Preparing to download map " + sha1 + " with name: " + mapName);
 
             bool success;
@@ -340,32 +390,15 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
 
             string mapPath = DownloadMain(sha1, myGameId, mapName, out success);
 
-            lock (locker)
+            if (success)
             {
-                if (success)
-                {
-                    Logger.Log("MapSharer: Download of map " + sha1 + " completed succesfully.");
-                    MapDownloadComplete?.Invoke(null, new SHA1EventArgs(sha1, mapName));
-                }
-                else
-                {
-                    Logger.Log("MapSharer: Download of map " + sha1 + "failed! Reason: " + mapPath);
-                    MapDownloadFailed?.Invoke(null, new SHA1EventArgs(sha1, mapName));
-                }
-
-                MapDownloadQueue.Remove(sha1);
-
-                if (MapDownloadQueue.Count > 0)
-                {
-                    Logger.Log("MapSharer: Continuing custom map downloads.");
-
-                    object[] array = new object[3];
-                    array[0] = MapDownloadQueue[0];
-                    array[1] = myGameId;
-                    array[2] = mapName;
-
-                    Download(array);
-                }
+                Logger.Log("MapSharer: Download of map " + sha1 + " completed succesfully.");
+                MapDownloadComplete?.Invoke(null, new SHA1EventArgs(sha1, mapName));
+            }
+            else
+            {
+                Logger.Log("MapSharer: Download of map " + sha1 + "failed! Reason: " + mapPath);
+                MapDownloadFailed?.Invoke(null, new SHA1EventArgs(sha1, mapName));
             }
         }
 
@@ -403,37 +436,24 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
                     Logger.Log($"MapSharer: Failed to delete existing map file: {ex.Message}");
                 }
 
-                using (WebClient webClient = new ExtendedWebClient(DOWNLOAD_TIMEOUT))
+                if (string.IsNullOrWhiteSpace(ClientConfiguration.Instance.CnCNetMapDBDownloadURL))
                 {
-                    if (string.IsNullOrWhiteSpace(ClientConfiguration.Instance.CnCNetMapDBDownloadURL))
-                    {
-                        success = false;
-                        Logger.Log("MapSharer: Download URL is not configured.");
-                        return null;
-                    }
+                    success = false;
+                    Logger.Log("MapSharer: Download URL is not configured.");
+                    return null;
+                }
 
-                    string url = string.Format(CultureInfo.InvariantCulture, "{0}/{1}/{2}.zip", ClientConfiguration.Instance.CnCNetMapDBDownloadURL, myGame, sha1);
+                string url = string.Format(CultureInfo.InvariantCulture, "{0}/{1}/{2}.zip", ClientConfiguration.Instance.CnCNetMapDBDownloadURL, myGame, sha1);
 
-                    try
-                    {
-                        Logger.Log($"MapSharer: Downloading URL: {url}");
-                        webClient.DownloadFile(url, destinationFile.FullName);
-                    }
-                    catch (Exception ex)
-                    {
-                        /*                    if (ex.Message.Contains("404"))
-                                            {
-                                                string messageToSend = "NOTICE " + ChannelName + " " + CTCPChar1 + CTCPChar2 + "READY 1" + CTCPChar2;
-                                                CnCNetData.ConnectionBridge.SendMessage(messageToSend);
-                                            }
-                                            else
-                                            {
-                                                //GlobalVars.WriteLogfile(ex.StackTrace.ToString(), DateTime.Now.ToString("hh:mm:ss") + " DownloadMap: " + ex.Message + _DestFile);
-                                                MessageBox.Show("Download failed:" + _DestFile);
-                                            }*/
-                        success = false;
-                        return ex.Message;
-                    }
+                try
+                {
+                    Logger.Log($"MapSharer: Downloading URL: {url}");
+                    new TimedHttpClient(DOWNLOAD_TIMEOUT).DownloadFile(url, destinationFile.FullName);
+                }
+                catch (Exception ex)
+                {
+                    success = false;
+                    return ex.Message;
                 }
 
                 destinationFile.Refresh();

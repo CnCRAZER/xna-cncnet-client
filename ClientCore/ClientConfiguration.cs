@@ -4,7 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 
-using ClientCore.Enums;
+using ClientCore.Display;
 using ClientCore.Extensions;
 using ClientCore.I18N;
 
@@ -20,6 +20,8 @@ namespace ClientCore
         private const string LINKS = "Links";
         private const string TRANSLATIONS = "Translations";
         private const string USER_DEFAULTS = "UserDefaults";
+        private const string V3_TUNNEL_NEGOTIATION = "V3TunnelNegotiation";
+        private const string V3_MATCHMAKING = "V3Matchmaking";
 
         public const string CLIENT_SETTINGS = "DTACnCNetClient.ini";
         public const string GAME_OPTIONS = "GameOptions.ini";
@@ -33,6 +35,8 @@ namespace ClientCore
         private IniFile DTACnCNetClient_ini;
         private IniFile clientDefinitionsIni;
         private IniFile networkDefinitionsIni;
+        private readonly string[] skillLevelOptions;
+        private readonly int maxSkillLevelIndex;
 
         protected ClientConfiguration()
         {
@@ -65,6 +69,11 @@ namespace ClientCore
             }
 
             RefreshTranslationGameFiles();
+
+            skillLevelOptions = SkillLevelOptions.SplitWithCleanup();
+            maxSkillLevelIndex = Math.Max(0, skillLevelOptions.Length - 1);
+            if (maxSkillLevelIndex == 0)
+                throw new ClientConfigurationException("No skill level options defined in ClientDefinitions.ini.");
         }
 
         /// <summary>
@@ -87,6 +96,11 @@ namespace ClientCore
         {
             DTACnCNetClient_ini = new IniFile(SafePath.CombineFilePath(ProgramConstants.GetResourcePath(), CLIENT_SETTINGS));
         }
+
+        /// <summary>
+        /// Returns the [AutoMapOverlays] section from ClientDefinitions.ini, or null if absent.
+        /// </summary>
+        public IniSection GetAutoMapOverlaysSection() => clientDefinitionsIni.GetSection("AutoMapOverlays");
 
         #region Client settings
 
@@ -203,7 +217,7 @@ namespace ClientCore
 
         private string _ClientGameTypeString => clientDefinitionsIni.GetStringValue(SETTINGS, "ClientGameType", string.Empty);
         private ClientType? _ClientGameType = null;
-        public ClientType ClientGameType => _ClientGameType ??= ClientTypeHelper.FromString(_ClientGameTypeString);
+        public ClientType ClientGameType => _ClientGameType ??= ClientType.FromString(_ClientGameTypeString);
 
         public string DiscordAppId => clientDefinitionsIni.GetStringValue(SETTINGS, "DiscordAppId", string.Empty);
 
@@ -218,12 +232,16 @@ namespace ClientCore
         public bool SidebarHack => clientDefinitionsIni.GetBooleanValue(SETTINGS, "SidebarHack", false);
 
         public int MinimumRenderWidth => clientDefinitionsIni.GetIntValue(SETTINGS, "MinimumRenderWidth", 1280);
-
         public int MinimumRenderHeight => clientDefinitionsIni.GetIntValue(SETTINGS, "MinimumRenderHeight", 768);
+        public ScreenResolution MinimumRenderResolution => (MinimumRenderWidth, MinimumRenderHeight);
 
         public int MaximumRenderWidth => clientDefinitionsIni.GetIntValue(SETTINGS, "MaximumRenderWidth", 1280);
-
         public int MaximumRenderHeight => clientDefinitionsIni.GetIntValue(SETTINGS, "MaximumRenderHeight", 800);
+        public ScreenResolution MaximumRenderResolution => (MaximumRenderWidth, MaximumRenderHeight);
+
+        public int MinimumClientWidth => clientDefinitionsIni.GetIntValue(SETTINGS, "MinimumClientWidth", 800);
+        public int MinimumClientHeight => clientDefinitionsIni.GetIntValue(SETTINGS, "MinimumClientHeight", 600);
+        public ScreenResolution MinimumClientResolution => (MinimumClientWidth, MinimumClientHeight);
 
         public string[] RecommendedResolutions => clientDefinitionsIni.GetStringListValue(SETTINGS, "RecommendedResolutions",
             $"{MinimumRenderWidth}x{MinimumRenderHeight},{MaximumRenderWidth}x{MaximumRenderHeight}");
@@ -236,6 +254,8 @@ namespace ClientCore
         public string CnCNetLiveStatusIdentifier => clientDefinitionsIni.GetStringValue(SETTINGS, "CnCNetLiveStatusIdentifier", "cncnet5_ts");
 
         public string BattleFSFileName => clientDefinitionsIni.GetStringValue(SETTINGS, "BattleFSFileName", "BattleFS.ini");
+
+        public bool IgnoreBattleIni => clientDefinitionsIni.GetBooleanValue(SETTINGS, "IgnoreBattleIni", false);
 
         public string MapEditorExePath => SafePath.CombineFilePath(clientDefinitionsIni.GetStringValue(SETTINGS, "MapEditorExePath", SafePath.CombineFilePath("FinalSun", "FinalSun.exe")));
 
@@ -277,7 +297,7 @@ namespace ClientCore
 
         public string[] TrustedDomains => clientDefinitionsIni.GetStringListValue(SETTINGS, "TrustedDomains", string.Empty);
 
-        public string[] AlwaysTrustedDomains = { "cncnet.org", "gamesurge.net", "dronebl.org", "discord.com", "discord.gg", "youtube.com", "youtu.be" };
+        public string[] AlwaysTrustedDomains = { "cncnet.org", "gamesurge.net", "dronebl.org" };
 
         public bool ShowGameIconInGameList => clientDefinitionsIni.GetBooleanValue(SETTINGS, "ShowGameIconInGameList", true);
 
@@ -300,6 +320,30 @@ namespace ClientCore
             }
 
             return null;
+        }
+
+        private string[] GetCoopDifficultyINIPaths()
+        {
+            List<string> paths = new List<string>();
+            var pathString = clientDefinitionsIni.GetStringValue(SETTINGS, nameof(CoopDifficultyINIPaths), string.Empty);
+
+            if (string.IsNullOrEmpty(pathString))
+            {
+                paths.Add(SafePath.CombineFilePath("INI", "Map Code", "Coop Difficulty Easy.ini"));
+                paths.Add(SafePath.CombineFilePath("INI", "Map Code", "Coop Difficulty Medium.ini"));
+                paths.Add(SafePath.CombineFilePath("INI", "Map Code", "Coop Difficulty Hard.ini"));
+            }
+            else
+            {
+                var pathStrings = pathString.Split(',', StringSplitOptions.RemoveEmptyEntries);
+
+                foreach (var path in pathStrings)
+                {
+                    paths.Add(SafePath.CombineFilePath(path));
+                }
+            }
+            
+            return paths.ToArray();
         }
 
         public string SettingsIniName => clientDefinitionsIni.GetStringValue(SETTINGS, "SettingsFile", "Settings.ini");
@@ -363,6 +407,8 @@ namespace ClientCore
 
         public string MPMapsIniPath => SafePath.CombineFilePath(clientDefinitionsIni.GetStringValue(SETTINGS, "MPMapsPath", SafePath.CombineFilePath("INI", "MPMaps.ini")));
 
+        public string[] CoopDifficultyINIPaths => GetCoopDifficultyINIPaths();
+
         public string KeyboardINI => clientDefinitionsIni.GetStringValue(SETTINGS, "KeyboardINI", "Keyboard.ini");
 
         public bool SettingsIniAsKeyboardIni => SettingsIniName == KeyboardINI;
@@ -373,12 +419,14 @@ namespace ClientCore
             ClientGameType == ClientType.RA ? "WinHotKeys" : "Hotkey");
 
         public int MinimumIngameWidth => clientDefinitionsIni.GetIntValue(SETTINGS, "MinimumIngameWidth", 640);
-
         public int MinimumIngameHeight => clientDefinitionsIni.GetIntValue(SETTINGS, "MinimumIngameHeight", 480);
+        public ScreenResolution MinimumIngameResolution => (MinimumIngameWidth, MinimumIngameHeight);
 
         public int MaximumIngameWidth => clientDefinitionsIni.GetIntValue(SETTINGS, "MaximumIngameWidth", int.MaxValue);
-
         public int MaximumIngameHeight => clientDefinitionsIni.GetIntValue(SETTINGS, "MaximumIngameHeight", int.MaxValue);
+        public ScreenResolution MaximumIngameResolution => (MaximumIngameWidth, MaximumIngameHeight);
+
+        public string[] CustomIngameResolutions => clientDefinitionsIni.GetStringListValue(SETTINGS, "CustomIngameResolutions", string.Empty);
 
         public bool CopyMissionsToSpawnmapINI => clientDefinitionsIni.GetBooleanValue(SETTINGS, "CopyMissionsToSpawnmapINI", true);
 
@@ -392,7 +440,11 @@ namespace ClientCore
 
         public string SkillLevelOptions => clientDefinitionsIni.GetStringValue(SETTINGS, "SkillLevelOptions", "Any,Beginner,Intermediate,Pro");
 
-        public int DefaultSkillLevelIndex => clientDefinitionsIni.GetIntValue(SETTINGS, "DefaultSkillLevelIndex", 0);
+        public string[] GetSkillLevelOptions() => skillLevelOptions;
+
+        public int NormalizeSkillLevel(int skillLevel) => Math.Clamp(skillLevel, 0, maxSkillLevelIndex);
+
+        public int DefaultSkillLevelIndex => NormalizeSkillLevel(clientDefinitionsIni.GetIntValue(SETTINGS, "DefaultSkillLevelIndex", 0));
 
         public bool CampaignTagSelectorEnabled => clientDefinitionsIni.GetBooleanValue(SETTINGS, "CampaignTagSelectorEnabled", false);
 
@@ -445,6 +497,18 @@ namespace ClientCore
         public string LauncherExe => clientDefinitionsIni.GetStringValue(SETTINGS, "LauncherExe", string.Empty);
 
         public bool UseClientRandomStartLocations => clientDefinitionsIni.GetBooleanValue(SETTINGS, "UseClientRandomStartLocations", false);
+
+        /// <summary>Enables replay recording and playback for compatible game packages.</summary>
+        public bool ReplaySupport => clientDefinitionsIni.GetBooleanValue(SETTINGS, "ReplaySupport", false);
+
+        /// <summary>Replay directory relative to the game directory.</summary>
+        public string ReplaysDirectory => clientDefinitionsIni.GetStringValue(SETTINGS, "ReplaysDirectory", "Replays");
+
+        /// <summary>Replay file extension without a leading dot.</summary>
+        public string ReplayFileExtension => clientDefinitionsIni.GetStringValue(SETTINGS, "ReplayFileExtension", "yrrp");
+
+        /// <summary>Page listing downloadable versions of the game package.</summary>
+        public string ReleasesURL => clientDefinitionsIni.GetStringValue(SETTINGS, "ReleasesURL", string.Empty);
 
         /// <summary>
         /// Returns the name of the game executable file that is used on
@@ -503,7 +567,250 @@ namespace ClientCore
 
         public bool DisableDiscordIntegration => networkDefinitionsIni.GetBooleanValue(SETTINGS, "DisableDiscordIntegration", false);
 
+        /// <summary>
+        /// Semicolon-delimited list of additional STUN server hosts to query for P2P endpoint discovery.
+        /// Falls back to official/recommended tunnel addresses if not set.
+        /// </summary>
+        public string P2PStunServers => networkDefinitionsIni.GetStringValue(SETTINGS, "P2PStunServers", string.Empty);
+
         public List<string> IRCServers => GetIRCServers();
+
+        #endregion
+
+        #region V3 tunnel negotiation
+
+        /// <summary>
+        /// Ping penalty (ms) applied per percentage point of packet loss when comparing paths.
+        /// </summary>
+        public int V3PacketLossWeight => networkDefinitionsIni.GetIntValue(V3_TUNNEL_NEGOTIATION, "PacketLossWeight", 10);
+
+        /// <summary>
+        /// How often (seconds) the currently-selected tunnel server is pinged in V2/V3 static mode.
+        /// </summary>
+        public double V3CurrentTunnelPingIntervalSeconds => networkDefinitionsIni.GetDoubleValue(V3_TUNNEL_NEGOTIATION, "CurrentTunnelPingIntervalSeconds", 20.0);
+
+        /// <summary>
+        /// Number of ping cycles between automatic refreshes of the full tunnel server list.
+        /// </summary>
+        public uint V3CyclesPerTunnelListRefresh => (uint)networkDefinitionsIni.GetIntValue(V3_TUNNEL_NEGOTIATION, "CyclesPerTunnelListRefresh", 3);
+
+        /// <summary>
+        /// How many unanswered probes in a row a tunnel's last good ping is kept for before it
+        /// reads as unknown. 0 discards the measurement on the first miss.
+        /// </summary>
+        /// <remarks>
+        /// One probe is sent per tunnel list refresh, so on a lossy connection a single lost
+        /// datagram would otherwise leave a healthy tunnel unmeasured for a whole refresh interval.
+        /// Kept small: a tunnel that has actually gone away should stop advertising a stale
+        /// latency quickly.
+        /// </remarks>
+        public int V3RetainedPingFailures => Math.Max(0, networkDefinitionsIni.GetIntValue(V3_TUNNEL_NEGOTIATION, "RetainedPingFailures", 2));
+
+        /// <summary>
+        /// Most V3 UDP pings (sender 0, receiver 0) sent to one tunnel per minute. Tunnel servers
+        /// answer at most 20 per IP per minute, shared by everyone behind the same public address,
+        /// so a client must stay well under that.
+        /// </summary>
+        public int V3MaxPingsPerTunnelPerMinute => Math.Max(1, networkDefinitionsIni.GetIntValue(V3_TUNNEL_NEGOTIATION, "MaxPingsPerTunnelPerMinute", 6));
+
+        /// <summary>
+        /// How long (ms) to wait for a V3 UDP ping reply before counting it as lost.
+        /// </summary>
+        public int V3UdpPingTimeoutMs => Math.Max(100, networkDefinitionsIni.GetIntValue(V3_TUNNEL_NEGOTIATION, "UdpPingTimeoutMs", 1500));
+
+        /// <summary>
+        /// Interval (ms) between heartbeats on each active path while in the lobby.
+        /// </summary>
+        public int V3HeartbeatIntervalLobbyMs => Math.Max(50, networkDefinitionsIni.GetIntValue(V3_TUNNEL_NEGOTIATION, "HeartbeatIntervalLobbyMs", 500));
+
+        /// <summary>
+        /// Interval (ms) between heartbeats on each active path while a game is running.
+        /// </summary>
+        public int V3HeartbeatIntervalGameMs => Math.Max(50, networkDefinitionsIni.GetIntValue(V3_TUNNEL_NEGOTIATION, "HeartbeatIntervalGameMs", 250));
+
+        /// <summary>
+        /// Silence (ms) on a pair's path in the lobby before fallback tunnels are brought up
+        /// alongside it.
+        /// </summary>
+        public int V3SuspectAfterLobbyMs => Math.Max(200, networkDefinitionsIni.GetIntValue(V3_TUNNEL_NEGOTIATION, "SuspectAfterLobbyMs", 2000));
+
+        /// <summary>
+        /// Silence (ms) on a pair's path in the lobby before it is abandoned for a fallback.
+        /// </summary>
+        public int V3CommitAfterLobbyMs => Math.Max(200, networkDefinitionsIni.GetIntValue(V3_TUNNEL_NEGOTIATION, "CommitAfterLobbyMs", 5000));
+
+        /// <summary>
+        /// Silence (ms) on a pair's path in game before fallback tunnels are brought up alongside
+        /// it. Game traffic is copied onto the first fallback that answers, so this is roughly how
+        /// long a dead tunnel stalls the game.
+        /// </summary>
+        public int V3SuspectAfterGameMs => Math.Max(200, networkDefinitionsIni.GetIntValue(V3_TUNNEL_NEGOTIATION, "SuspectAfterGameMs", 1000));
+
+        /// <summary>
+        /// Silence (ms) on a pair's path in game before it is abandoned for a fallback. Longer
+        /// than <see cref="V3SuspectAfterGameMs"/> so a short burst of loss does not move the pair.
+        /// </summary>
+        public int V3CommitAfterGameMs => Math.Max(200, networkDefinitionsIni.GetIntValue(V3_TUNNEL_NEGOTIATION, "CommitAfterGameMs", 3000));
+
+        /// <summary>
+        /// How many tunnels of the ranked list are brought up at once when a pair first connects.
+        /// </summary>
+        public int V3BringUpBatchSize => Math.Max(1, networkDefinitionsIni.GetIntValue(V3_TUNNEL_NEGOTIATION, "BringUpBatchSize", 4));
+
+        /// <summary>
+        /// How long (ms) a bring-up batch has for any of its tunnels to answer before the next
+        /// batch is tried.
+        /// </summary>
+        public int V3BringUpBatchTimeoutMs => Math.Max(100, networkDefinitionsIni.GetIntValue(V3_TUNNEL_NEGOTIATION, "BringUpBatchTimeoutMs", 6000));
+
+        /// <summary>
+        /// How long (ms) the decider keeps measuring a bring-up batch after its first tunnel
+        /// answers, so the choice is made on a few round trips rather than on whichever answered
+        /// first.
+        /// </summary>
+        public int V3BringUpSettleMs => Math.Max(0, networkDefinitionsIni.GetIntValue(V3_TUNNEL_NEGOTIATION, "BringUpSettleMs", 2000));
+
+        /// <summary>
+        /// How many fallback tunnels are brought up at once when a pair's path goes quiet.
+        /// </summary>
+        public int V3FailoverBatchSize => Math.Max(1, networkDefinitionsIni.GetIntValue(V3_TUNNEL_NEGOTIATION, "FailoverBatchSize", 2));
+
+        /// <summary>
+        /// How long (ms) a failover batch has to answer before the next one is tried. Answering
+        /// takes about one and a half round trips through the fallback.
+        /// </summary>
+        public int V3FailoverBatchTimeoutMs => Math.Max(100, networkDefinitionsIni.GetIntValue(V3_TUNNEL_NEGOTIATION, "FailoverBatchTimeoutMs", 2000));
+
+        /// <summary>
+        /// How long (ms) the decider waits after the first fallback answers before promoting the
+        /// best one, so a slightly slower but better-ranked candidate is not passed over.
+        /// </summary>
+        public int V3FailoverSettleMs => Math.Max(0, networkDefinitionsIni.GetIntValue(V3_TUNNEL_NEGOTIATION, "FailoverSettleMs", 300));
+
+        /// <summary>
+        /// How many tunnels the agreed ranked list for a pair holds. The head is brought up first;
+        /// the rest are the pair's fallbacks.
+        /// </summary>
+        public int V3RankedListSize => Math.Max(1, networkDefinitionsIni.GetIntValue(V3_TUNNEL_NEGOTIATION, "RankedListSize", 16));
+
+        /// <summary>
+        /// Delays (seconds, comma-separated) between automatic retries of a pair that could not
+        /// connect. The last value repeats for as long as both players stay in the lobby.
+        /// </summary>
+        public string V3RetryDelaysSeconds => networkDefinitionsIni.GetStringValue(V3_TUNNEL_NEGOTIATION, "RetryDelaysSeconds", "5,15,60");
+
+        /// <summary>
+        /// How many automatic retries fail before the lobby suggests a manual renegotiation.
+        /// </summary>
+        public int V3RetriesBeforeHint => networkDefinitionsIni.GetIntValue(V3_TUNNEL_NEGOTIATION, "RetriesBeforeHint", 3);
+
+        /// <summary>
+        /// Smallest improvement (ms) a fallback tunnel must offer before a working pair is moved to it.
+        /// </summary>
+        public int V3DegradeMarginMs => networkDefinitionsIni.GetIntValue(V3_TUNNEL_NEGOTIATION, "DegradeMarginMs", 25);
+
+        /// <summary>
+        /// Smallest improvement, as a fraction of the current score, a fallback tunnel must offer
+        /// before a working pair is moved to it. The larger of this and
+        /// <see cref="V3DegradeMarginMs"/> applies.
+        /// </summary>
+        public double V3DegradeMarginFraction => networkDefinitionsIni.GetDoubleValue(V3_TUNNEL_NEGOTIATION, "DegradeMarginFraction", 0.2);
+
+        /// <summary>
+        /// How long (seconds) a fallback must keep predicting better than the current path before
+        /// it is trialled.
+        /// </summary>
+        public int V3DegradeSustainSeconds => Math.Max(1, networkDefinitionsIni.GetIntValue(V3_TUNNEL_NEGOTIATION, "DegradeSustainSeconds", 10));
+
+        /// <summary>
+        /// Packet loss (percent) on the current path, measured over the last 10 seconds, at which
+        /// a fallback is trialled even if it does not predict a lower latency.
+        /// </summary>
+        public double V3DegradeLossPercent => networkDefinitionsIni.GetDoubleValue(V3_TUNNEL_NEGOTIATION, "DegradeLossPercent", 2.0);
+
+        /// <summary>
+        /// How long (ms) a trialled tunnel is measured, carrying a copy of the pair's traffic,
+        /// before the decider decides whether to move to it.
+        /// </summary>
+        public int V3TrialDurationMs => Math.Max(1000, networkDefinitionsIni.GetIntValue(V3_TUNNEL_NEGOTIATION, "TrialDurationMs", 5000));
+
+        /// <summary>
+        /// Minimum time (seconds) between path changes of one pair, other than for failures.
+        /// </summary>
+        public int V3SwitchCooldownSeconds => Math.Max(0, networkDefinitionsIni.GetIntValue(V3_TUNNEL_NEGOTIATION, "SwitchCooldownSeconds", 30));
+
+        /// <summary>
+        /// How many degradation switches within five minutes stop further degradation switching
+        /// for a pair for <see cref="V3DegradeFreezeSeconds"/>. Failure switching is unaffected.
+        /// </summary>
+        public int V3DegradeFreezeAfterSwitches => networkDefinitionsIni.GetIntValue(V3_TUNNEL_NEGOTIATION, "DegradeFreezeAfterSwitches", 3);
+
+        /// <summary>
+        /// How long (seconds) degradation switching stays off for a pair that has been flapping.
+        /// </summary>
+        public int V3DegradeFreezeSeconds => networkDefinitionsIni.GetIntValue(V3_TUNNEL_NEGOTIATION, "DegradeFreezeSeconds", 600);
+
+        /// <summary>
+        /// How often (seconds) the two sides of a pair swap fresh tunnel ping tables over their
+        /// working path, so the fallback list stays current.
+        /// </summary>
+        public int V3PingTableIntervalSeconds => Math.Max(5, networkDefinitionsIni.GetIntValue(V3_TUNNEL_NEGOTIATION, "PingTableIntervalSeconds", 30));
+
+        /// <summary>
+        /// How often (seconds) a pair in the lobby sends a short burst at game packet rate to
+        /// measure loss under load. 0 disables it.
+        /// </summary>
+        public int V3LoadProbeIntervalSeconds => Math.Max(10, networkDefinitionsIni.GetIntValue(V3_TUNNEL_NEGOTIATION, "LoadProbeIntervalSeconds", 120));
+
+        /// <summary>
+        /// How long (seconds) a pair whose peer has gone silent everywhere keeps retrying before
+        /// it is reported as failed.
+        /// </summary>
+        public int V3PeerLostSeconds => Math.Max(5, networkDefinitionsIni.GetIntValue(V3_TUNNEL_NEGOTIATION, "PeerLostSeconds", 15));
+
+        #endregion
+
+        #region V3 matchmaking tunnels
+
+        /// <summary>
+        /// Whether peers swap tunnel tables over the matchmaking servers. When disabled, or when
+        /// none answers, the swap goes over IRC instead, which works but is slower.
+        /// </summary>
+        public bool V3MatchmakingEnabled => networkDefinitionsIni.GetBooleanValue(V3_MATCHMAKING, "Enabled", true);
+
+        /// <summary>
+        /// Fraction (0-1) of a tunnel's advertised capacity at which it stops being ranked, so
+        /// negotiation never steers players onto a server that is about to reject them.
+        /// </summary>
+        public double V3MatchmakingCapacityThreshold => networkDefinitionsIni.GetDoubleValue(V3_MATCHMAKING, "CapacityThreshold", 0.85);
+
+        /// <summary>
+        /// How long (ms) to wait for the peer's table, and for the decider's ranked list, before
+        /// the attempt counts as failed and is retried later. Sized to absorb the gap between the
+        /// two peers starting, not the round trip itself.
+        /// </summary>
+        public int V3MatchmakingExchangeTimeoutMs => Math.Max(1000, networkDefinitionsIni.GetIntValue(V3_MATCHMAKING, "ExchangeTimeoutMs", 15000));
+
+        /// <summary>
+        /// Delay (ms) between repeats of the table while waiting for the ranked list.
+        /// </summary>
+        public int V3MatchmakingRetryIntervalMs => Math.Max(50, networkDefinitionsIni.GetIntValue(V3_MATCHMAKING, "RetryIntervalMs", 400));
+
+        /// <summary>
+        /// How long (ms) the swap waits on the matchmaking servers before also sending the table
+        /// over IRC.
+        /// </summary>
+        public int V3MatchmakingIrcFallbackDelayMs => networkDefinitionsIni.GetIntValue(V3_MATCHMAKING, "IrcFallbackDelayMs", 3000);
+
+        /// <summary>
+        /// How many bring-ups in a row may try a tunnel without it carrying anything from the peer
+        /// before it is ranked below tunnels that have not failed. 0 disables the check.
+        /// </summary>
+        /// <remarks>
+        /// A tunnel can answer pings while refusing registrations, for example when it is full or
+        /// in maintenance. Demoted rather than excluded, and one success clears the count.
+        /// </remarks>
+        public int V3MatchmakingHandshakeFailureThreshold => networkDefinitionsIni.GetIntValue(V3_MATCHMAKING, "HandshakeFailureThreshold", 2);
 
         #endregion
 
