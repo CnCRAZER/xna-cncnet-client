@@ -75,8 +75,8 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
         private GameListBox lbGameList;
         private GlobalContextMenu globalContextMenu;
 
-        private XNAClientButton btnMainMenu;
         private XNAClientButton btnLogout;
+        private XNAClientButton btnAccountLogout;
         private XNAClientButton btnNewGame;
         private XNAClientButton btnJoinGame;
 
@@ -119,9 +119,9 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
 
         private CnCNetLoginWindow loginWindow;
 
-        private CnCNetAccountLoginPrompt? accountLoginPrompt;
-        private CnCNetAccountLoginWindow? accountLoginWindow;
-        private CnCNetAccountManagerWindow? accountManagerWindow;
+        private CnCNetAccountLoginPrompt accountLoginPrompt;
+        private CnCNetAccountLoginWindow accountLoginWindow;
+        private CnCNetAccountManagerWindow accountManagerWindow;
 
         private TopBar topBar;
 
@@ -131,6 +131,9 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
 
         private bool isInGameRoom = false;
         private bool updateDenied = false;
+
+        /// <summary>The position and size of the player list while the account log out button is hidden.</summary>
+        private Rectangle playerListRectangle;
 
         private string localGameID;
         private CnCNetGame localGame;
@@ -194,21 +197,22 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             btnJoinGame.AllowClick = false;
             btnJoinGame.LeftClick += BtnJoinGame_LeftClick;
 
-            btnMainMenu = new XNAClientButton(WindowManager);
-            btnMainMenu.Name = nameof(btnMainMenu);
-            btnMainMenu.ClientRectangle = new Rectangle(Width - 145, btnNewGame.Y,
-                UIDesignConstants.BUTTON_WIDTH_133, UIDesignConstants.BUTTON_HEIGHT);
-            btnMainMenu.Text = "Main Menu".L10N("Client:Main:MainMenu");
-            btnMainMenu.LeftClick += BtnMainMenu_LeftClick;
-
             btnLogout = new XNAClientButton(WindowManager);
             btnLogout.Name = nameof(btnLogout);
-            btnLogout.ClientRectangle = new Rectangle(btnMainMenu.X, btnMainMenu.Y - UIDesignConstants.BUTTON_HEIGHT - 6,
+            btnLogout.ClientRectangle = new Rectangle(Width - 145, btnNewGame.Y,
                 UIDesignConstants.BUTTON_WIDTH_133, UIDesignConstants.BUTTON_HEIGHT);
             btnLogout.Text = "Log Out".L10N("Client:Main:LogOut");
             btnLogout.LeftClick += BtnLogout_LeftClick;
-            btnLogout.Visible = false;
-            btnLogout.Enabled = false;
+
+            if (ClientConfiguration.Instance.UseCnCNetAPI)
+            {
+                btnAccountLogout = new XNAClientButton(WindowManager);
+                btnAccountLogout.Name = nameof(btnAccountLogout);
+                btnAccountLogout.ClientRectangle = GetDefaultAccountLogoutButtonRectangle();
+                btnAccountLogout.Text = "Account Log Out".L10N("Client:CnCNet:AccountLogOut");
+                btnAccountLogout.LeftClick += BtnAccountLogout_LeftClick;
+                btnAccountLogout.Disable();
+            }
 
             var gameListRectangle = new Rectangle(
                 btnNewGame.X, 41,
@@ -234,7 +238,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             lbPlayerList.Name = nameof(lbPlayerList);
             lbPlayerList.ClientRectangle = new Rectangle(Width - 202,
                 20, 190,
-                btnMainMenu.Y - 26);
+                btnLogout.Y - 26);
             lbPlayerList.PanelBackgroundDrawMode = PanelBackgroundImageDrawMode.STRETCHED;
             lbPlayerList.BackgroundTexture = AssetLoader.CreateTexture(new Color(0, 0, 0, 128), 1, 1);
             lbPlayerList.LineHeight = 16;
@@ -365,8 +369,11 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
 
             AddChild(btnNewGame);
             AddChild(btnJoinGame);
-            AddChild(btnMainMenu);
             AddChild(btnLogout);
+
+            if (btnAccountLogout != null)
+                AddChild(btnAccountLogout);
+
             AddChild(lbPlayerList);
             AddChild(lbChatMessages);
             AddChild(lbGameList);
@@ -393,10 +400,20 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
 
             base.Initialize();
 
+            // Themes made before this button existed only place btnLogout, so follow it
+            if (btnAccountLogout != null && !ThemeIni.SectionExists(btnAccountLogout.Name))
+                btnAccountLogout.ClientRectangle = GetDefaultAccountLogoutButtonRectangle();
+
+            playerListRectangle = lbPlayerList.ClientRectangle;
+
             WindowManager.CenterControlOnScreen(this);
 
             PostUIInit();
         }
+
+        private Rectangle GetDefaultAccountLogoutButtonRectangle() => new Rectangle(
+            btnLogout.X, btnLogout.Y - btnLogout.Height - UIDesignConstants.CONTROL_VERTICAL_MARGIN,
+            btnLogout.Width, btnLogout.Height);
 
         private void BtnGameSortAlpha_LeftClick(object sender, EventArgs e)
         {
@@ -603,6 +620,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             adminGameIcon = AssetLoader.TextureFromImage(Image.Load(cncnetIconStream));
 
             connectionManager.WelcomeMessageReceived += ConnectionManager_WelcomeMessageReceived;
+            connectionManager.Connected += ConnectionManager_Connected;
             connectionManager.Disconnected += ConnectionManager_Disconnected;
             connectionManager.PrivateCTCPReceived += ConnectionManager_PrivateCTCPReceived;
 
@@ -918,29 +936,43 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
 
         private void SetLogOutButtonText()
         {
+            UpdateAccountLogoutButton();
+
             if (isInGameRoom)
             {
-                btnMainMenu.Text = "Game Lobby".L10N("Client:Main:GameLobby");
+                btnLogout.Text = "Game Lobby".L10N("Client:Main:GameLobby");
+                return;
             }
-            else
+
+            if (UserINISettings.Instance.PersistentMode)
             {
-                btnMainMenu.Text = "Main Menu".L10N("Client:Main:MainMenu");
+                btnLogout.Text = "Main Menu".L10N("Client:Main:MainMenu");
+                return;
             }
 
-            bool showLogout = ClientConfiguration.Instance.UseCnCNetAPI
-                && connectionManager.IsConnected
-                && CnCNetAPI.Instance.IsAuthed;
+            btnLogout.Text = "Log Out".L10N("Client:Main:LogOut");
+        }
 
-            btnLogout.Visible = showLogout;
-            btnLogout.Enabled = showLogout;
+        /// <summary>
+        /// Shows the account log out button only while the user is in the lobby with an account,
+        /// and shortens the player list to make room for it.
+        /// </summary>
+        private void UpdateAccountLogoutButton()
+        {
+            if (btnAccountLogout == null)
+                return;
 
-            int playerListBottom = showLogout
-                ? btnLogout.Y - 6
-                : btnMainMenu.Y - 6;
+            bool showButton = connectionManager.IsConnected && !isInGameRoom && CnCNetAPI.Instance.IsAuthed;
 
-            lbPlayerList.ClientRectangle = new Rectangle(
-                lbPlayerList.X, lbPlayerList.Y,
-                lbPlayerList.Width, playerListBottom - lbPlayerList.Y);
+            btnAccountLogout.Visible = showButton;
+            btnAccountLogout.Enabled = showButton;
+
+            Rectangle rectangle = playerListRectangle;
+
+            if (showButton && rectangle.Intersects(btnAccountLogout.ClientRectangle))
+                rectangle.Height = btnAccountLogout.Y - UIDesignConstants.CONTROL_VERTICAL_MARGIN - rectangle.Y;
+
+            lbPlayerList.ClientRectangle = rectangle;
         }
 
         private void BtnJoinGame_LeftClick(object sender, EventArgs e) => JoinSelectedGame();
@@ -1325,8 +1357,12 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             UserINISettings.Instance.SaveSettings();
         }
 
+        private void ConnectionManager_Connected(object sender, EventArgs e) => UpdateAccountLogoutButton();
+
         private void ConnectionManager_Disconnected(object sender, EventArgs e)
         {
+            UpdateAccountLogoutButton();
+
             btnNewGame.AllowClick = false;
             btnJoinGame.AllowClick = false;
             ddCurrentChannel.AllowDropDown = false;
@@ -1911,15 +1947,30 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
 
         private void UpdateMessageBox_NoClicked(XNAMessageBox messageBox) => updateDenied = true;
 
-        private void BtnMainMenu_LeftClick(object sender, EventArgs e)
+        private void BtnLogout_LeftClick(object sender, EventArgs e)
         {
+            if (isInGameRoom)
+            {
+                topBar.SwitchToPrimary();
+                return;
+            }
+
+            if (connectionManager.IsConnected &&
+                !UserINISettings.Instance.PersistentMode)
+            {
+                connectionManager.Disconnect();
+            }
+
             topBar.SwitchToPrimary();
         }
 
-        private void BtnLogout_LeftClick(object sender, EventArgs e)
+        /// <summary>
+        /// Logs out of the account. The nickname belongs to the account,
+        /// so this also disconnects from CnCNet, even in persistent mode.
+        /// </summary>
+        private void BtnAccountLogout_LeftClick(object sender, EventArgs e)
         {
-            if (ClientConfiguration.Instance.UseCnCNetAPI && CnCNetAPI.Instance.IsAuthed)
-                CnCNetAPI.Instance.Logout();
+            CnCNetAPI.Instance.Logout();
 
             if (connectionManager.IsConnected)
                 connectionManager.Disconnect();
