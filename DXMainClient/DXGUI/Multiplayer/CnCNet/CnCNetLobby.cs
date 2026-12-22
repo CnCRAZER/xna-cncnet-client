@@ -1607,6 +1607,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
                 currentChatChannel.UserKicked -= RefreshPlayerList;
                 currentChatChannel.UserListReceived -= RefreshPlayerList;
                 currentChatChannel.ChannelModesChanged -= RefreshPlayerList;
+                currentChatChannel.UserNameChanged -= RefreshPlayerList;
                 currentChatChannel.MessageAdded -= CurrentChatChannel_MessageAdded;
                 currentChatChannel.UserGameIndexUpdated -= CurrentChatChannel_UserGameIndexUpdated;
 
@@ -1633,6 +1634,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             currentChatChannel.UserKicked += RefreshPlayerList;
             currentChatChannel.UserListReceived += RefreshPlayerList;
             currentChatChannel.ChannelModesChanged += RefreshPlayerList;
+            currentChatChannel.UserNameChanged += RefreshPlayerList;
             currentChatChannel.MessageAdded += CurrentChatChannel_MessageAdded;
             currentChatChannel.UserGameIndexUpdated += CurrentChatChannel_UserGameIndexUpdated;
             connectionManager.SetMainChannel(currentChatChannel);
@@ -1693,7 +1695,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
         private void CurrentChatChannel_UserGameIndexUpdated(object sender, ChannelUserEventArgs e)
         {
             var ircUser = e.User.IRCUser;
-            var item = lbPlayerList.Items.Find(i => i.Text.StartsWith(ircUser.Name));
+            var item = lbPlayerList.Items.Find(i => i.Tag == e.User);
 
             if (item == null)
                 return;

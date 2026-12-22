@@ -4,9 +4,9 @@ using System.Collections.Generic;
 namespace DTAClient.Online
 {
     /// <summary>
-    /// A user on an IRC server.
+    /// A user on an IRC server. All channels share one object for the same user.
     /// </summary>
-    public class IRCUser : ICloneable, IComparable<IRCUser>
+    public class IRCUser : IComparable<IRCUser>
     {
         public IRCUser() { }
 
@@ -29,11 +29,6 @@ namespace DTAClient.Online
 
         public List<string> Channels = new List<string>();
 
-        public object Clone()
-        {
-            return MemberwiseClone();
-        }
-
         /// <summary>
         /// Orders users by name with the current culture's string comparison; a null user sorts first.
         /// </summary>
@@ -47,6 +42,5 @@ namespace DTAClient.Online
 
         public bool IsFriend { get; set; }
         public bool IsIgnored { get; set; }
-        public bool HasVoice { get; set; }
     }
 }
