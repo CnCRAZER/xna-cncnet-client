@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using Microsoft.Win32;
@@ -12,7 +13,6 @@ using System.DirectoryServices;
 using System.Linq;
 using DTAClient.Online;
 using ClientCore.INIProcessing;
-using ClientCore.Enums;
 using System.Threading.Tasks;
 using System.Globalization;
 using System.Management;
@@ -29,10 +29,21 @@ namespace DTAClient
     /// </summary>
     public class Startup
     {
+        public const int UNATTENDED_UPDATE_SUCCEEDED = 0;
+        public const int UNATTENDED_UPDATE_FAILED = 1;
+        public const int UNATTENDED_UPDATE_MANUAL_UPDATE_REQUIRED = 2;
+
+        /// <summary>
+        /// How long to wait for the second-stage updater during an unattended update.
+        /// An older second-stage updater waits for a key press on failure, so it can hang in a hidden console.
+        /// </summary>
+        private static readonly TimeSpan SecondStageUpdaterTimeout = TimeSpan.FromMinutes(10);
+
         /// <summary>
         /// The main method for startup and initialization.
         /// </summary>
-        public void Execute()
+        /// <param name="unattendedUpdate">Whether to only check for and install updates without showing any UI.</param>
+        public void Execute(bool unattendedUpdate)
         {
             ProgramConstants.RESOURCES_DIR = SafePath.CombineDirectoryPath(ProgramConstants.BASE_RESOURCE_PATH, UserINISettings.Instance.ThemeFolderPath);
 
@@ -46,6 +57,14 @@ namespace DTAClient
             SafePath.DeleteFileIfExists(ProgramConstants.GamePath, "version_u");
 
             Updater.Initialize(ProgramConstants.GamePath, ProgramConstants.GetBaseResourcePath(), ClientConfiguration.Instance.SettingsIniName, ClientConfiguration.Instance.LocalGame, SafePath.GetFile(ProgramConstants.StartupExecutable).Name);
+
+            if (unattendedUpdate)
+            {
+                DeleteTemporaryUpdaterDirectory();
+                Environment.ExitCode = RunUnattendedUpdate();
+
+                return;
+            }
 
             Logger.Log("OSDescription: " + RuntimeInformation.OSDescription);
             Logger.Log("OSArchitecture: " + RuntimeInformation.OSArchitecture);
@@ -66,24 +85,15 @@ namespace DTAClient
             Thread onlineIdThread = new Thread(GenerateOnlineId);
             onlineIdThread.Start();
 
-            if (ClientConfiguration.Instance.ClientGameType == ClientType.Ares)
-                Task.Run(() => PruneFiles(SafePath.GetDirectory(ProgramConstants.GamePath, "debug"), DateTime.Now.AddDays(-7)));
+            if (GameLogManager.IsSupported)
+                Task.Run(GameLogManager.PruneGameLogs);
 
             Task.Run(MigrateOldLogFiles);
 
-            DirectoryInfo updaterFolder = SafePath.GetDirectory(ProgramConstants.GamePath, "Updater");
+            // Start INI file preprocessor
+            PreprocessorBackgroundTask.Instance.Run();
 
-            if (updaterFolder.Exists)
-            {
-                Logger.Log("Attempting to delete temporary updater directory.");
-                try
-                {
-                    updaterFolder.Delete(true);
-                }
-                catch
-                {
-                }
-            }
+            DeleteTemporaryUpdaterDirectory();
 
             if (ClientConfiguration.Instance.CreateSavedGamesDirectory)
             {
@@ -102,6 +112,8 @@ namespace DTAClient
                 }
             }
 
+            SinglePlayerSavedGameManager.PruneSavedGames();
+
             if (Updater.CustomComponents != null)
             {
                 Logger.Log("Removing partial custom component downloads.");
@@ -118,22 +130,19 @@ namespace DTAClient
                 }
             }
 
-            FinalSunSettings.WriteFinalSunIni();
+            FinalSunSettings.WriteFinalSunIniAsync();
 
             if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
                 WriteInstallPathToRegistry();
 
             ClientConfiguration.Instance.RefreshSettings();
 
-            // Start INI file preprocessor
-            PreprocessorBackgroundTask.Instance.Run();
-
-            GameClass gameClass = new GameClass();
+            using GameClass gameClass = new GameClass();
 
             if (!UserINISettings.Instance.BorderlessWindowedClient)
             {
                 // Find the largest recommended resolution as the default windowed resolution
-                var bestRecommendedResolution = ScreenResolution.GetBestRecommendedResolution();
+                var bestRecommendedResolution = XNAScreenResolutionManager.GetBestRecommendedResolution();
 
                 UserINISettings.Instance.ClientResolutionX = new IntSetting(UserINISettings.Instance.SettingsIni, UserINISettings.VIDEO, "ClientResolutionX", bestRecommendedResolution.Width);
                 UserINISettings.Instance.ClientResolutionY = new IntSetting(UserINISettings.Instance.SettingsIni, UserINISettings.VIDEO, "ClientResolutionY", bestRecommendedResolution.Height);
@@ -141,7 +150,7 @@ namespace DTAClient
             else
             {
                 // Find the largest fullscreen resolution as the default fullscreen resolution
-                var resolution = ScreenResolution.SafeFullScreenResolution;
+                var resolution = XNAScreenResolutionManager.SafeFullScreenResolution;
                 UserINISettings.Instance.ClientResolutionX = new IntSetting(UserINISettings.Instance.SettingsIni, UserINISettings.VIDEO, "ClientResolutionX", resolution.Width);
                 UserINISettings.Instance.ClientResolutionY = new IntSetting(UserINISettings.Instance.SettingsIni, UserINISettings.VIDEO, "ClientResolutionY", resolution.Height);
             }
@@ -160,78 +169,187 @@ namespace DTAClient
             gameClass.Run();
         }
 
+        private static void DeleteTemporaryUpdaterDirectory()
+        {
+            DirectoryInfo updaterFolder = SafePath.GetDirectory(ProgramConstants.GamePath, "Updater");
+
+            if (updaterFolder.Exists)
+            {
+                Logger.Log("Attempting to delete temporary updater directory.");
+                try
+                {
+                    updaterFolder.Delete(true);
+                }
+                catch
+                {
+                }
+            }
+
+            DeleteMovedAsideUpdaterFiles();
+        }
+
+        /// <summary>
+        /// Deletes the files that the second-stage updater renamed during an unattended update because
+        /// this client still had them loaded. They are no longer in use once the client has restarted.
+        /// </summary>
+        private static void DeleteMovedAsideUpdaterFiles()
+        {
+            // note: both names should be consistent with the ones in xna-cncnet-client/SecondStageUpdater/Program.cs
+            const string movedAsideFileExtension = ".updater-old";
+            FileInfo listFile = SafePath.GetFile(ProgramConstants.ClientUserFilesPath, "SecondStageUpdaterLeftovers.txt");
+
+            if (!listFile.Exists)
+                return;
+
+            string[] remainingFiles = File.ReadAllLines(listFile.FullName)
+                .Select(line => line.Trim())
+                .Where(relativePath => relativePath.EndsWith(movedAsideFileExtension, StringComparison.OrdinalIgnoreCase))
+                .Where(relativePath => !TryDeleteMovedAsideUpdaterFile(relativePath))
+                .ToArray();
+
+            try
+            {
+                if (remainingFiles.Length == 0)
+                    listFile.Delete();
+                else
+                    File.WriteAllLines(listFile.FullName, remainingFiles);
+            }
+            catch (Exception ex)
+            {
+                Logger.Log("Failed to update " + listFile.Name + ". Message: " + ex.Message);
+            }
+        }
+
+        private static bool TryDeleteMovedAsideUpdaterFile(string relativePath)
+        {
+            try
+            {
+                FileInfo movedAsideFile = SafePath.GetFile(ProgramConstants.GamePath, relativePath);
+
+                if (movedAsideFile.Exists)
+                {
+                    Logger.Log("Deleting file left by the second-stage updater: " + relativePath);
+                    movedAsideFile.Delete();
+                }
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Logger.Log("Failed to delete file left by the second-stage updater: " + relativePath + ". Message: " + ex.Message);
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Checks for updates and installs them without showing any UI.
+        /// </summary>
+        /// <returns>The exit code of the client process.</returns>
+        private static int RunUnattendedUpdate()
+        {
+            if (Updater.UpdateMirrors.Count < 1)
+            {
+                Logger.Log("Unattended update: No update mirrors are configured.");
+                return UNATTENDED_UPDATE_FAILED;
+            }
+
+            Updater.Unattended = true;
+            Updater.CheckLocalFileVersions();
+
+            var versionCheck = new TaskCompletionSource<bool>();
+            Updater.FileIdentifiersUpdated += () => versionCheck.TrySetResult(true);
+            Updater.CheckForUpdates();
+            versionCheck.Task.Wait();
+
+            switch (Updater.VersionState)
+            {
+                case VersionState.UPTODATE:
+                    Logger.Log("Unattended update: The game is up to date.");
+                    return UNATTENDED_UPDATE_SUCCEEDED;
+                case VersionState.OUTDATED when Updater.ManualUpdateRequired:
+                    Logger.Log("Unattended update: A manual update is required. Download URL: " + Updater.ManualDownloadURL);
+                    return UNATTENDED_UPDATE_MANUAL_UPDATE_REQUIRED;
+                case VersionState.OUTDATED:
+                    break;
+                default:
+                    Logger.Log("Unattended update: Checking for updates failed.");
+                    return UNATTENDED_UPDATE_FAILED;
+            }
+
+            Logger.Log("Unattended update: Updating to version " + Updater.ServerGameVersion + ".");
+
+            var update = new TaskCompletionSource<bool>();
+            Updater.OnUpdateCompleted += () => update.TrySetResult(true);
+            Updater.OnUpdateFailed += _ => update.TrySetResult(false);
+
+            // The second-stage updater replaces the remaining files after this process exits
+            Updater.Restart += (_, _) => update.TrySetResult(true);
+
+            Updater.StartUpdate();
+
+            if (!update.Task.Result)
+            {
+                Logger.Log("Unattended update: The update failed.");
+                return UNATTENDED_UPDATE_FAILED;
+            }
+
+            if (Updater.SecondStageUpdaterProcess != null)
+                Logger.Log("Unattended update: Files downloaded. The second-stage updater replaces them after the client exits.");
+            else
+                Logger.Log("Unattended update: The update finished.");
+
+            return UNATTENDED_UPDATE_SUCCEEDED;
+        }
+
+        /// <summary>
+        /// Waits for the second-stage updater started by an unattended update, if any, and sets the exit code from its result.
+        /// The second-stage updater waits for the client mutex, so this must be called after the mutex is released.
+        /// </summary>
+        public static void WaitForSecondStageUpdater()
+        {
+            using Process process = Updater.SecondStageUpdaterProcess;
+
+            if (process == null)
+                return;
+
+            Logger.Log("Unattended update: Waiting for the second-stage updater to finish.");
+
+            if (!process.WaitForExit((int)SecondStageUpdaterTimeout.TotalMilliseconds))
+            {
+                Logger.Log("Unattended update: Timed out waiting for the second-stage updater.");
+                Environment.ExitCode = UNATTENDED_UPDATE_FAILED;
+                return;
+            }
+
+            if (process.ExitCode != 0)
+            {
+                Logger.Log("Unattended update: The second-stage updater failed with exit code " + process.ExitCode + ". See SecondStageUpdater.log.");
+                Environment.ExitCode = UNATTENDED_UPDATE_FAILED;
+                return;
+            }
+
+            Logger.Log("Unattended update: The update finished.");
+        }
+
         [SupportedOSPlatform("windows")]
         private void InitSteamworks()
         {
             if (UserINISettings.Instance.SteamIntegration)
             {
+                uint? steamAppId = ClientConfiguration.Instance.ClientGameType.ToSteamAppId();
+                if (!steamAppId.HasValue)
+                    return;
+
                 try
                 {
-                    if (ClientConfiguration.Instance.ClientGameType == ClientType.Ares || ClientConfiguration.Instance.ClientGameType == ClientType.YR)
-                    {
-                        Logger.Log("Steam init called");
-                        SteamClient.Init(2229850);
-                    }
-                    else if (ClientConfiguration.Instance.ClientGameType == ClientType.TS)
-                    {
-                        Logger.Log("Steam init called");
-                        SteamClient.Init(2229880);
-                    }
-                    else if (ClientConfiguration.Instance.ClientGameType == ClientType.RA)
-                    {
-                        Logger.Log("Steam init called");
-                        SteamClient.Init(2229840);
-                    }
+                    Logger.Log("Steam init called");
+                    SteamClient.Init(steamAppId.Value);
                 }
                 catch (System.Exception e)
                 {
                     Logger.Log("Steam init failed: " + e.Message);
                     // Couldn't init for some reason (steam is closed etc)
                 }
-            }
-        }
-
-        /// <summary>
-        /// Recursively deletes all files from the specified directory that were created at <paramref name="pruneThresholdTime"/> or before.
-        /// If directory is empty after deleting files, the directory itself will also be deleted.
-        /// </summary>
-        /// <param name="directory">Directory to prune files from.</param>
-        /// <param name="pruneThresholdTime">Time at or before which files must have been created for them to be pruned.</param>
-        private void PruneFiles(DirectoryInfo directory, DateTime pruneThresholdTime)
-        {
-            if (!directory.Exists)
-                return;
-
-            try
-            {
-                foreach (FileSystemInfo fsEntry in directory.EnumerateFileSystemInfos())
-                {
-                    if ((fsEntry.Attributes & FileAttributes.Directory) == FileAttributes.Directory)
-                        PruneFiles(new DirectoryInfo(fsEntry.FullName), pruneThresholdTime);
-                    else
-                    {
-                        try
-                        {
-                            FileInfo fileInfo = new FileInfo(fsEntry.FullName);
-                            if (fileInfo.CreationTime <= pruneThresholdTime)
-                                fileInfo.Delete();
-                        }
-                        catch (Exception ex)
-                        {
-                            Logger.Log("PruneFiles: Could not delete file " + fsEntry.Name +
-                                ". Error message: " + ex.ToString());
-                            continue;
-                        }
-                    }
-                }
-
-                if (!directory.EnumerateFileSystemInfos().Any())
-                    directory.Delete();
-            }
-            catch (Exception ex)
-            {
-                Logger.Log("PruneFiles: An error occurred while pruning files from " +
-                   directory.Name + ". Message: " + ex.ToString());
             }
         }
 

@@ -13,7 +13,7 @@ namespace DTAClient.Domain.Multiplayer
     /// <summary>
     /// A multiplayer game mode.
     /// </summary>
-    public class GameMode : GameModeMapBase
+    public class GameMode : GameModeMapBase, ICloneable
     {
         public GameMode(string name)
         {
@@ -62,6 +62,11 @@ namespace DTAClient.Domain.Multiplayer
 
         public int? MaxPlayersOverride { get; private set; }
 
+        /// <summary>
+        /// Use difficulty dropdown in game lobby instead of <see cref="GameModeMapBase.CoopDifficultyLevel"/> for AI difficulty.
+        /// </summary>
+        public bool? UseDifficultyDropDown { get; set; }
+
         private string mapCodeININame;
         private List<string> randomizedMapCodeININames;
         private int randomizedMapCodesCount;
@@ -75,6 +80,23 @@ namespace DTAClient.Domain.Multiplayer
 
         private List<KeyValuePair<string, string>> ForcedSpawnIniOptions = new List<KeyValuePair<string, string>>();
 
+        public GameMode Clone()
+        {
+            GameMode clone = (GameMode)MemberwiseClone();
+            clone.Maps = [.. clone.Maps];
+            clone.DisallowedPlayerSides = [.. clone.DisallowedPlayerSides];
+            clone.DisallowedHumanPlayerSides = [.. clone.DisallowedHumanPlayerSides];
+            clone.DisallowedComputerPlayerSides = [.. clone.DisallowedComputerPlayerSides];
+            clone.ForcedCheckBoxValues = [.. clone.ForcedCheckBoxValues];
+            clone.ForcedDropDownValues = [.. clone.ForcedDropDownValues];
+            clone.ForcedSpawnIniOptions = [.. clone.ForcedSpawnIniOptions];
+            clone.randomizedMapCodeININames = [.. clone.randomizedMapCodeININames];
+
+            return clone;
+        }
+
+        object ICloneable.Clone() => Clone();
+
         public void Initialize()
         {
             IniFile forcedOptionsIni = new IniFile(SafePath.CombineFilePath(ProgramConstants.GamePath, ClientConfiguration.Instance.MPMapsIniPath));
@@ -87,10 +109,11 @@ namespace DTAClient.Domain.Multiplayer
 
             MinPlayersOverride = section.GetIntValueOrNull("MinPlayersOverride");
             MaxPlayersOverride = section.GetIntValueOrNull("MaxPlayersOverride");
+            UseDifficultyDropDown = section.GetBooleanValueOrNull("UseDifficultyDropDown");
 
             forcedOptionsSection = section.GetStringValue("ForcedOptions", string.Empty);
-            mapCodeININame = section.GetStringValue("MapCodeININame", Name + ".ini");
-            randomizedMapCodeININames = section.GetStringValue("RandomizedMapCodeININames", string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries).ToList();
+            mapCodeININame = section.GetStringValue("MapCodeIniName", section.GetStringValue("MapCodeININame", Name + ".ini"));
+            randomizedMapCodeININames = section.GetStringValue("RandomizedMapCodeIniNames", section.GetStringValue("RandomizedMapCodeININames", string.Empty)).Split(',', StringSplitOptions.RemoveEmptyEntries).ToList();
             randomizedMapCodesCount = section.GetIntValue("RandomizedMapCodesCount", 1);
 
             DisallowedPlayerSides = section.GetListValue("DisallowedPlayerSides", ',', int.Parse);
@@ -144,11 +167,8 @@ namespace DTAClient.Domain.Multiplayer
             }
         }
 
-        public void ApplySpawnIniCode(IniFile spawnIni)
-        {
-            foreach (KeyValuePair<string, string> key in ForcedSpawnIniOptions)
-                spawnIni.SetStringValue("Settings", key.Key, key.Value);
-        }
+        /// <summary>Returns the spawn.ini [Settings] keys this game mode forces.</summary>
+        public IReadOnlyList<KeyValuePair<string, string>> GetForcedSpawnIniOptions() => ForcedSpawnIniOptions;
 
         public List<IniFile> GetMapRulesIniFiles(Random pseudoRandom)
         {

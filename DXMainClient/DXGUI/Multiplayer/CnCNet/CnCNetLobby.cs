@@ -19,8 +19,10 @@ using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
-using ClientCore.Enums;
+using ClientCore.Sorting;
 using ClientCore.Extensions;
+using ClientCore.I18N;
+using ClientCore.Launch;
 using SixLabors.ImageSharp;
 using Color = Microsoft.Xna.Framework.Color;
 using Rectangle = Microsoft.Xna.Framework.Rectangle;
@@ -143,6 +145,9 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
         private CommandHandlerBase[] ctcpCommandHandlers;
 
         private InvitationIndex invitationIndex;
+
+        private const int MAX_OUTSTANDING_INVITATIONS = 10;
+        private const int MAX_OUTSTANDING_INVITATIONS_PER_SENDER = 2;
 
         private GameFiltersPanel panelGameFilters;
 
@@ -472,7 +477,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
 
             string translatedGameMode = string.IsNullOrEmpty(hg.GameMode)
                 ? "Unknown".L10N("Client:Main:Unknown")
-                : hg.GameMode.L10N($"INI:GameModes:{hg.GameMode}:UIName", notify: false);
+                : hg.GameMode.L10N($"INI:GameModes:{hg.GameMode}:UIName", TranslationNotificationLevel.Verbose);
 
             string translatedMapName = string.IsNullOrEmpty(hg.Map)
                 ? "Unknown".L10N("Client:Main:Unknown") : mapLoader.TranslatedMapNames.ContainsKey(hg.Map)
@@ -622,7 +627,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
 #endif
 
             connectionManager.MainChannel.AddMessage(new ChatMessage(Color.White, Renderer.GetSafeString(
-                    string.Format("*** DTA CnCNet Client version {0} ***".L10N("Client:Main:CnCNetClientVersionMessage"), clientVersion),
+                    string.Format("*** CnCNet Client version {0} ***".L10N("Client:Main:CnCNetClientVersionMessageV2"), clientVersion),
                     lbChatMessages.FontIndex)));
 
             {
@@ -697,8 +702,8 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
 
             UserINISettings.Instance.SettingsSaved += Instance_SettingsSaved;
 
-            GameProcessLogic.GameProcessStarted += SharedUILogic_GameProcessStarted;
-            GameProcessLogic.GameProcessExited += SharedUILogic_GameProcessExited;
+            GameSessionManager.GameStarted += SharedUILogic_GameProcessStarted;
+            GameSessionManager.GameExited += SharedUILogic_GameProcessExited;
         }
 
         /// <summary>
@@ -891,6 +896,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
 
         private void GameLoadingLobby_GameLeft(object sender, EventArgs e)
         {
+            isJoiningGame = false;
             topBar.SwitchToSecondary();
             isInGameRoom = false;
             SetLogOutButtonText();
@@ -901,6 +907,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
 
         private void GameLobby_GameLeft(object sender, EventArgs e)
         {
+            isJoiningGame = false;
             topBar.SwitchToSecondary();
             isInGameRoom = false;
             SetLogOutButtonText();
@@ -1064,9 +1071,8 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
                 }
                 else
                 {
-                    IniFile spawnSGIni = new IniFile(SafePath.CombineFilePath(ProgramConstants.GamePath, "Saved Games", "spawnSG.ini"));
                     password = Utilities.CalculateSHA1ForString(
-                        spawnSGIni.GetStringValue("Settings", "GameID", string.Empty)).Substring(0, 10);
+                        SavedMatchStore.LoadInfo().GetGameID(string.Empty)).Substring(0, 10);
                 }
             }
 
@@ -1307,6 +1313,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
         {
             IRCColor selectedColor = (IRCColor)ddColor.SelectedItem.Tag;
             tbChatInput.TextColor = selectedColor.XnaColor;
+            tbChatInput.SuggestedTextColor = selectedColor.XnaColor;
             gameLobby.ChangeChatColor(selectedColor);
             gameLoadingLobby.ChangeChatColor(selectedColor);
             UserINISettings.Instance.ChatColor.Value = ddColor.SelectedIndex;
@@ -1354,10 +1361,14 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             cncnetChannel?.Join();
 
             string localGameChatChannelName = gameCollection.GetGameChatChannelNameFromIdentifier(localGameID);
-            connectionManager.FindChannel(localGameChatChannelName).Join();
+            var localGameChatChannel = connectionManager.FindChannel(localGameChatChannelName)
+                ?? throw new Exception("Could not find local game chat channel: " + localGameChatChannelName);
+            localGameChatChannel.Join();
 
-            string localGameBroadcastChannel = gameCollection.GetGameBroadcastingChannelNameFromIdentifier(localGameID);
-            connectionManager.FindChannel(localGameBroadcastChannel).Join();
+            string localGameBroadcastChannelName = gameCollection.GetGameBroadcastingChannelNameFromIdentifier(localGameID);
+            var localGameBroadcastChannel = connectionManager.FindChannel(localGameBroadcastChannelName)
+                ?? throw new Exception("Could not find local game broadcast channel: " + localGameBroadcastChannelName);
+            localGameBroadcastChannel.Join();
 
             foreach (CnCNetGame game in gameCollection.GameList)
             {
@@ -1376,6 +1387,15 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
 
             gameCheckCancellation = new CancellationTokenSource();
             CnCNetGameCheck.Instance.InitializeService(gameCheckCancellation);
+
+            if (UserINISettings.Instance.EnableP2P)
+            {
+                connectionManager.MainChannel.AddMessage(new ChatMessage(Color.Orange, Renderer.GetSafeString(
+                    ("Direct P2P connections are enabled. Your IP address may be shared with other " +
+                     "players when a P2P connection is used in a match. You can change this in Options.")
+                        .L10N("Client:Main:P2PEnabledOnlineNotice"),
+                    lbChatMessages.FontIndex)));
+            }
         }
 
         private void ConnectionManager_PrivateCTCPReceived(object sender, PrivateCTCPEventArgs e)
@@ -1431,6 +1451,14 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
 
             if (invitationIndex.ContainsKey(invitationIdentity))
             {
+                return;
+            }
+
+            if (invitationIndex.Count >= MAX_OUTSTANDING_INVITATIONS ||
+                invitationIndex.Keys.Count(k => k.Item1 == sender) >= MAX_OUTSTANDING_INVITATIONS_PER_SENDER)
+            {
+                Logger.Log("Ignoring game invitation from " + sender + " because too many invitations are outstanding.");
+
                 return;
             }
 
@@ -1504,6 +1532,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
                 currentChatChannel.UserQuitIRC -= RefreshPlayerList;
                 currentChatChannel.UserKicked -= RefreshPlayerList;
                 currentChatChannel.UserListReceived -= RefreshPlayerList;
+                currentChatChannel.ChannelModesChanged -= RefreshPlayerList;
                 currentChatChannel.MessageAdded -= CurrentChatChannel_MessageAdded;
                 currentChatChannel.UserGameIndexUpdated -= CurrentChatChannel_UserGameIndexUpdated;
 
@@ -1529,6 +1558,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             currentChatChannel.UserQuitIRC += RefreshPlayerList;
             currentChatChannel.UserKicked += RefreshPlayerList;
             currentChatChannel.UserListReceived += RefreshPlayerList;
+            currentChatChannel.ChannelModesChanged += RefreshPlayerList;
             currentChatChannel.MessageAdded += CurrentChatChannel_MessageAdded;
             currentChatChannel.UserGameIndexUpdated += CurrentChatChannel_UserGameIndexUpdated;
             connectionManager.SetMainChannel(currentChatChannel);
@@ -1590,6 +1620,9 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
         {
             var ircUser = e.User.IRCUser;
             var item = lbPlayerList.Items.Find(i => i.Text.StartsWith(ircUser.Name));
+
+            if (item == null)
+                return;
 
             if (ircUser.GameID < 0 || ircUser.GameID >= gameCollection.GameList.Count)
                 item.Texture = unknownGameIcon;
@@ -1671,7 +1704,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             string msg = e.Message.Substring(5); // Cut out GAME part
             string[] splitMessage = msg.Split(new char[] { ';' });
 
-            if (splitMessage.Length != 14)
+            if (splitMessage.Length != 15)
             {
                 Logger.Log("Ignoring CTCP game message because of an invalid amount of parameters.");
 
@@ -1698,6 +1731,13 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
                 string gameVersion = splitMessage[1];
                 int maxPlayers = Conversions.IntFromString(splitMessage[2], 0);
                 string gameRoomChannelName = splitMessage[3];
+
+                if (!NameValidator.IsValidGameRoomChannelName(gameRoomChannelName))
+                {
+                    Logger.Log("Ignoring CTCP game message because of an invalid game room channel name.");
+                    return;
+                }
+
                 string gameRoomDisplayName = splitMessage[4];
                 bool locked = Conversions.BooleanFromString(splitMessage[5].Substring(0, 1), true);
                 bool isCustomPassword = Conversions.BooleanFromString(splitMessage[5].Substring(1, 1), false);
@@ -1709,12 +1749,53 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
                 string mapName = splitMessage[7];
                 string gameMode = splitMessage[8];
 
-                string[] tunnelAddressAndPort = splitMessage[9].Split(':');
-                string tunnelAddress = tunnelAddressAndPort[0];
-                int tunnelPort = int.Parse(tunnelAddressAndPort[1]);
+                bool isDynamicTunnels = splitMessage[9] == "[DYN]";
+                CnCNetTunnel tunnel = null;
+                if (!isDynamicTunnels)
+                {
+                    if (tunnelHandler.Tunnels.Count == 0)
+                    {
+                        Logger.Log("Ignoring CTCP game message because there are no tunnels at all. Available tunnel count: 0. Is the connection to CnCNet HTTP service broken?");
+
+                        if (lbGameList.Items.Count == 0 && lbGameList.HostedGames.Count == 0 && !ctcpNoTunnelMessageShown)
+                        {
+                            ctcpNoTunnelMessageShown = true;
+                            string message = ("There are no games listed. The client did receive a valid game message but can't add it to the list because there are no available tunnels. " +
+                                "You can ignore this prompt if there are games listed later. Otherwise, it might indicate a network problem to CnCNet HTTP service.").L10N("Client:Main:NoTunnels");
+
+                            lbChatMessages.AddMessage(new ChatMessage(Color.Gray, message));
+                        }
+
+                        return;
+                    }
+
+                    string[] tunnelAddressAndPort = splitMessage[9].Split(':');
+                    string tunnelAddress = tunnelAddressAndPort[0];
+                    int tunnelPort = int.Parse(tunnelAddressAndPort[1]);
+                    tunnel = tunnelHandler.Tunnels.Find(t => t.Address == tunnelAddress && t.Port == tunnelPort);
+
+                    if (tunnel == null)
+                    {
+                        Logger.Log(string.Format("Ignoring CTCP game message because the specified tunnel {0}:{1} is not available. Available tunnel count: {2}",
+                            tunnelAddress, tunnelPort, tunnelHandler.Tunnels.Count));
+
+                        if (lbGameList.Items.Count == 0 && lbGameList.HostedGames.Count == 0 && !ctcpNoTunnelForGamesMessageShown)
+                        {
+                            ctcpNoTunnelForGamesMessageShown = true;
+
+                            string message = string.Format(("There are no games listed. The client did receive a valid game message but can't add it to the list because the specified tunnel is not available. " +
+                                "You can ignore this prompt if there are games listed later. Otherwise, please contact support at {0}.").L10N("Client:Main:NoTunnelForGames"), ClientConfiguration.Instance.LongSupportURL);
+
+                            lbChatMessages.AddMessage(new ChatMessage(Color.Gray, message));
+                        }
+
+                        return;
+                    }
+                }
 
                 string loadedGameId = splitMessage[10];
-                int skillLevel = int.Parse(splitMessage[11]);
+                int skillLevel = ClientConfiguration.Instance.NormalizeSkillLevel(
+                    Conversions.IntFromString(splitMessage[11], ClientConfiguration.Instance.DefaultSkillLevelIndex));
                 string mapHash = splitMessage[12];
 
                 int[] gameOptionValues = null;
@@ -1761,53 +1842,15 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
                     }
                 }
 
+                int difficulty = int.Parse(splitMessage[14]);
+
                 CnCNetGame cncnetGame = gameCollection.GameList.Find(g => g.GameBroadcastChannel == channel.ChannelName);
 
                 if (cncnetGame == null)
                     return;
 
-                // Find the tunnel server specified in the game message
-
-                if (tunnelHandler.Tunnels.Count == 0)
-                {
-                    Logger.Log("Ignoring CTCP game message because there are no tunnels at all. Available tunnel count: 0. Is the connection to CnCNet HTTP service broken?");
-
-                    // Remind users that the game is ignored because of no tunnel
-                    if (lbGameList.Items.Count == 0 && lbGameList.HostedGames.Count == 0 && !ctcpNoTunnelMessageShown)
-                    {
-                        ctcpNoTunnelMessageShown = true;
-                        string message = ("There are no games listed. The client did receive a valid game message but can't add it to the list because there are no available tunnels. " +
-                            "You can ignore this prompt if there are games listed later. Otherwise, it might indicate a network problem to CnCNet HTTP service.").L10N("Client:Main:NoTunnels");
-
-                        lbChatMessages.AddMessage(new ChatMessage(Color.Gray, message));
-                    }
-
-                    return;
-                }
-
-                CnCNetTunnel tunnel = tunnelHandler.Tunnels.Find(t => t.Address == tunnelAddress && t.Port == tunnelPort);
-
-                if (tunnel == null)
-                {
-                    Logger.Log(string.Format("Ignoring CTCP game message because the specified tunnel {0}:{1} is not available. Available tunnel count: {2}",
-                        tunnelAddress, tunnelPort, tunnelHandler.Tunnels.Count));
-
-                    // Remind users that the game is ignored because of no specified tunnel
-                    if (lbGameList.Items.Count == 0 && lbGameList.HostedGames.Count == 0 && !ctcpNoTunnelForGamesMessageShown)
-                    {
-                        ctcpNoTunnelForGamesMessageShown = true;
-
-                        string message = string.Format(("There are no games listed. The client did receive a valid game message but can't add it to the list because the specified tunnel is not available. " +
-                            "You can ignore this prompt if there are games listed later. Otherwise, please contact support at {0}.").L10N("Client:Main:NoTunnelForGames"), ClientConfiguration.Instance.LongSupportURL);
-
-                        lbChatMessages.AddMessage(new ChatMessage(Color.Gray, message));
-                    }
-
-                    return;
-                }
-
                 HostedCnCNetGame game = new HostedCnCNetGame(gameRoomChannelName, revision, gameVersion, maxPlayers,
-                    gameRoomDisplayName, isCustomPassword, true, players,
+                    gameRoomDisplayName, isCustomPassword, !isDynamicTunnels, players,
                     e.UserName, mapName, gameMode, mapHash);
                 game.IsLoadedGame = isLoadedGame;
                 game.MatchID = loadedGameId;
@@ -1819,6 +1862,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
                 game.TunnelServer = tunnel;
                 game.SkillLevel = skillLevel;
                 game.BroadcastedGameOptionValues = gameOptionValues;
+                game.Difficulty = difficulty;
 
                 if (isClosed)
                 {
@@ -1926,9 +1970,12 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
 
         public string GetSwitchName() => "CnCNet Lobby".L10N("Client:Main:CnCNetLobby");
 
+        /// <summary>Whether the game creation, login or password window is open over the lobby.</summary>
+        public bool HasDialogOpen => ((XNAControl)gameCreationPanel.Tag).Enabled || loginWindow.Enabled || passwordRequestWindow.Enabled;
+
         private bool CanReceiveInvitationMessagesFrom(string username)
         {
-            IRCUser iu = connectionManager.UserList.Find(u => u.Name == username);
+            IRCUser iu = connectionManager.UserList.FirstOrDefault(u => u.Name == username);
 
             // We don't accept invitation messages from people who we don't share any channels with
             if (iu == null)
@@ -1949,7 +1996,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
         {
             Texture2D senderGameIcon = unknownGameIcon;
 
-            IRCUser iu = connectionManager.UserList.Find(u => u.Name == username);
+            IRCUser iu = connectionManager.UserList.FirstOrDefault(u => u.Name == username);
 
             if (iu != null && iu.GameID >= 0 && iu.GameID < gameCollection.GameList.Count)
             {

@@ -43,6 +43,7 @@ namespace DTAClient.DXGUI.Generic.OptionPanels
         private XNAClientCheckBox chkMainMenuMusic;
         private XNAClientCheckBox chkStopMusicOnMenu;
         private XNAClientCheckBox chkStopGameLobbyMessageAudio;
+        private XNAClientCheckBox chkPlaySoundOnGameHosted;
 
         public override void Initialize()
         {
@@ -163,26 +164,34 @@ namespace DTAClient.DXGUI.Generic.OptionPanels
 
             chkMainMenuMusic = new XNAClientCheckBox(WindowManager);
             chkMainMenuMusic.Name = nameof(chkMainMenuMusic);
-            chkMainMenuMusic.Text = "Main menu music".L10N("Client:DTAConfig:MainMenuMusic");
             chkMainMenuMusic.ClientRectangle = new Rectangle(
                 lblScoreVolume.X,
                 trbClientVolume.Bottom + PADDING_Y, 0, 0);
+            chkMainMenuMusic.Text = "Main menu music".L10N("Client:DTAConfig:MainMenuMusic");
             chkMainMenuMusic.CheckedChanged += ChkMainMenuMusic_CheckedChanged;
             AddChild(chkMainMenuMusic);
 
             chkStopMusicOnMenu = new XNAClientCheckBox(WindowManager);
             chkStopMusicOnMenu.Name = nameof(chkStopMusicOnMenu);
-            chkStopMusicOnMenu.Text = "Don't play main menu music in lobbies".L10N("Client:DTAConfig:NoLobbiesMusic");
             chkStopMusicOnMenu.ClientRectangle = new Rectangle(
                 lblScoreVolume.X, chkMainMenuMusic.ClientRectangle.Bottom + CHECKBOX_SPACING, 0, 0);
+            chkStopMusicOnMenu.Text = "Don't play main menu music in lobbies".L10N("Client:DTAConfig:NoLobbiesMusic");
             AddChild(chkStopMusicOnMenu);
 
             chkStopGameLobbyMessageAudio = new XNAClientCheckBox(WindowManager);
             chkStopGameLobbyMessageAudio.Name = nameof(chkStopGameLobbyMessageAudio);
-            chkStopGameLobbyMessageAudio.Text = "Don't play lobby message audio when game is running".L10N("Client:DTAConfig:NoGameLobbyMessageAudio");
             chkStopGameLobbyMessageAudio.ClientRectangle = new Rectangle(
                 lblScoreVolume.X, chkStopMusicOnMenu.Bottom + CHECKBOX_SPACING, 0, 0);
+            chkStopGameLobbyMessageAudio.Text = "Don't play lobby message audio when game is running".L10N("Client:DTAConfig:NoGameLobbyMessageAudio");
             AddChild(chkStopGameLobbyMessageAudio);
+
+            chkPlaySoundOnGameHosted = new XNAClientCheckBox(WindowManager);
+            chkPlaySoundOnGameHosted.Name = nameof(chkPlaySoundOnGameHosted);
+            chkPlaySoundOnGameHosted.ClientRectangle = new Rectangle(
+                lblScoreVolume.X, chkStopGameLobbyMessageAudio.Bottom + CHECKBOX_SPACING, 0, 0);
+            chkPlaySoundOnGameHosted.Text = "Play sound when a game is hosted".L10N("Client:DTAConfig:PlaySoundGameHosted");
+
+            AddChild(chkPlaySoundOnGameHosted);
 
             AddChild(lblScoreVolume);
             AddChild(lblScoreVolumeValue);
@@ -242,6 +251,7 @@ namespace DTAClient.DXGUI.Generic.OptionPanels
             chkMainMenuMusic.Checked = IniSettings.PlayMainMenuMusic;
             chkStopMusicOnMenu.Checked = IniSettings.StopMusicOnMenu;
             chkStopGameLobbyMessageAudio.Checked = IniSettings.StopGameLobbyMessageAudio;
+            chkPlaySoundOnGameHosted.Checked = IniSettings.PlaySoundOnGameHosted;
         }
 
         public override bool Save()
@@ -259,6 +269,7 @@ namespace DTAClient.DXGUI.Generic.OptionPanels
             IniSettings.PlayMainMenuMusic.Value = chkMainMenuMusic.Checked;
             IniSettings.StopMusicOnMenu.Value = chkStopMusicOnMenu.Checked;
             IniSettings.StopGameLobbyMessageAudio.Value = chkStopGameLobbyMessageAudio.Checked;
+            IniSettings.PlaySoundOnGameHosted.Value = chkPlaySoundOnGameHosted.Checked;
 
             return restartRequired;
         }
