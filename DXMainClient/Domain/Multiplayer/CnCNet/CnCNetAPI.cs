@@ -25,8 +25,8 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
         public const string API_REGISTER_URL = "https://ladder.cncnet.org/auth/register";
 
         private const string API_AUTH_LOGIN = "auth/login";
-        // Official API: GET /api/v1/user/account (auth: Bearer <JWT>)
-        private const string API_USER_ACCOUNT = "user/account";
+        // Official API: POST /api/v1/player/usernames (auth: Bearer <JWT>)
+        private const string API_PLAYER_USERNAMES = "player/usernames";
         // Official API: POST /api/v1/player/create (auth: Bearer <JWT>)
         private const string API_PLAYER_CREATE = "player/create";
         // Official API: POST /api/v1/player/status (auth: Bearer <JWT>)
@@ -240,28 +240,48 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
             if (await SendRequestAsync(HttpMethod.Post, API_PLAYER_CREATE, GetPlayerForm(username)) == null)
                 return false;
 
-            await ActivatePlayerAsync(username);
-
             return await GetAccountsAsync();
         }
 
         /// <summary>
-        /// Activates a player nickname by toggling its status on the CnCNet ladder.
-        /// This creates a PlayerActiveHandle so the nickname appears as active.
+        /// Makes sure the nickname is active on the ladder this month. Nicknames start every month inactive.
         /// </summary>
-        private async Task ActivatePlayerAsync(string username)
-            => await SendRequestAsync(HttpMethod.Post, API_PLAYER_STATUS, GetPlayerForm(username));
+        /// <returns>False if the server refused, for example because the user already has the maximum number of active nicknames.</returns>
+        public async Task<bool> ActivatePlayerAsync(string username)
+        {
+            // The status endpoint is a toggle that deactivates an active nickname,
+            // so check the current status right before using it.
+            if (!await GetAccountsAsync())
+                return false;
+
+            if (Accounts.Any(player => player.Active && player.Username == username))
+                return true;
+
+            return await SendRequestAsync(HttpMethod.Post, API_PLAYER_STATUS, GetPlayerForm(username)) != null;
+        }
 
         /// <summary>
-        /// Gets nick names from their account (active for current month).
+        /// Gets all nicknames of the account on the ladder, active ones first.
         /// </summary>
         public async Task<bool> GetAccountsAsync()
         {
-            List<AuthPlayer>? accounts = await RequestAsync<List<AuthPlayer>>(HttpMethod.Get, API_USER_ACCOUNT);
-            if (accounts == null)
+            var form = new Dictionary<string, string>
+            {
+                ["ladderAbbrev"] = ClientConfiguration.Instance.CnCNetLadderAbbrev
+            };
+
+            List<AuthPlayer>? players = await RequestAsync<List<AuthPlayer>>(HttpMethod.Post, API_PLAYER_USERNAMES, form);
+            if (players == null)
                 return false;
 
-            Accounts = accounts;
+            // The server can hold the same nickname more than once for an account
+            Accounts = players
+                .Where(player => !string.IsNullOrEmpty(player.Username))
+                .OrderByDescending(player => player.Active)
+                .GroupBy(player => player.Username, StringComparer.OrdinalIgnoreCase)
+                .Select(group => group.First())
+                .ToList();
+
             AccountUpdated?.Invoke(this, EventArgs.Empty);
 
             return true;
@@ -388,21 +408,13 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
         public string? Token { get; set; }
     }
 
-    public class AuthLadder
-    {
-        [JsonProperty("abbreviation")]
-        public string? Abbreviation { get; set; }
-    }
-
     public class AuthPlayer
     {
         [JsonProperty("username")]
         public string? Username { get; set; }
 
-        [JsonProperty("ladder_id")]
-        public int LadderId { get; set; }
-
-        [JsonProperty("ladder")]
-        public AuthLadder? Ladder { get; set; }
+        /// <summary>Whether the nickname is active on the ladder this month.</summary>
+        [JsonProperty("active")]
+        public bool Active { get; set; }
     }
 }
