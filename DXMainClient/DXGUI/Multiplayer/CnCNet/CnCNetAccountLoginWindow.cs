@@ -198,12 +198,21 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
                 AddCallback(new Action(() =>
                 {
                     btnLogin.Enabled = true;
+
                     if (success)
+                    {
+                        tbPlayerPassword.Password = string.Empty;
                         LoginSuccess?.Invoke(this, EventArgs.Empty);
+                    }
                     else
-                        lblError.Text = CnCNetAPI.Instance.ErrorMessage ?? "Login failed.".L10N("Client:CnCNet:LoginFailed");
+                    {
+                        ShowError(CnCNetAPI.Instance.ErrorMessage ?? "Login failed.".L10N("Client:CnCNet:LoginFailed"));
+                    }
                 }));
             });
         }
+
+        public void ShowError(string message)
+            => lblError.Text = Renderer.FixText(message, lblError.FontIndex, Width - lblError.X * 2).Text;
     }
 }
