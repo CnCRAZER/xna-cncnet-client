@@ -125,7 +125,6 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             connectionManager.Disconnected += ConnectionManager_Disconnected;
 
             tunnelSelectionWindow = new TunnelSelectionWindow(WindowManager, tunnelHandler);
-            tunnelSelectionWindow.Initialize();
             tunnelSelectionWindow.DrawOrder = 1;
             tunnelSelectionWindow.UpdateOrder = 1;
             DarkeningPanel.AddAndInitializeWithControl(WindowManager, tunnelSelectionWindow);
@@ -140,6 +139,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             btnChangeTunnel.Text = "Change Tunnel".L10N("Client:Main:ChangeTunnel");
             btnChangeTunnel.LeftClick += BtnChangeTunnel_LeftClick;
             AddChild(btnChangeTunnel);
+            ReadINIForControl(btnChangeTunnel);
 
             gameBroadcastTimer = new XNATimerControl(WindowManager);
             gameBroadcastTimer.AutoReset = true;

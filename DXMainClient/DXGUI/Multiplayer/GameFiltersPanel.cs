@@ -212,7 +212,10 @@ namespace DTAClient.DXGUI.Multiplayer
 
             int dropdownWidth = (contentWidth - (GAP * 3)) / 2;
 
+            int existingControlCount = scrollPanel.GetContentPanel().Children.Count;
+
             var divider = CreateDivider(currentY, contentWidth);
+            divider.Name = "dividerGameOptionFiltersTop";
             scrollPanel.GetContentPanel().AddChild(divider);
             currentY += divider.Height + GAP;
 
@@ -298,8 +301,8 @@ namespace DTAClient.DXGUI.Multiplayer
                 gameOptionFilterControls.Add(filterControl);
                 if (iconPanel != null)
                     scrollPanel.GetContentPanel().AddChild(iconPanel);
-                scrollPanel.GetContentPanel().AddChild(dropdown);
                 scrollPanel.GetContentPanel().AddChild(label);
+                scrollPanel.GetContentPanel().AddChild(dropdown);
 
                 filterIndex++;
             }
@@ -373,8 +376,8 @@ namespace DTAClient.DXGUI.Multiplayer
                 gameOptionFilterControls.Add(filterControl);
                 if (iconPanel != null)
                     scrollPanel.GetContentPanel().AddChild(iconPanel);
-                scrollPanel.GetContentPanel().AddChild(dropdown);
                 scrollPanel.GetContentPanel().AddChild(label);
+                scrollPanel.GetContentPanel().AddChild(dropdown);
 
                 filterIndex++;
             }
@@ -385,17 +388,22 @@ namespace DTAClient.DXGUI.Multiplayer
                 currentY += numRows * maxItemHeight;
 
                 var secondDivider = CreateDivider(currentY, contentWidth);
+                secondDivider.Name = "dividerGameOptionFiltersBottom";
                 scrollPanel.GetContentPanel().AddChild(secondDivider);
 
-                currentY += secondDivider.Height + GAP;
+                // The filters are built when the panel is first shown, long after the lobby has read its INI file, so
+                // their sections are read here. All the filters exist by now, so an expression can name each of them,
+                // and a label comes before its drop-down, so that the drop-down can follow a label that was moved.
+                foreach (XNAControl control in scrollPanel.GetContentPanel().Children.Skip(existingControlCount).ToList())
+                    INILayout.ReadFromContainingWindow(control);
+
+                currentY = secondDivider.Bottom + GAP;
 
                 var btnResetDefaults = scrollPanel.GetContentPanel().Children.FirstOrDefault(c => c.Name == "btnResetDefaults") as XNAClientButton;
                 if (btnResetDefaults != null)
                 {
-                    btnResetDefaults.ClientRectangle = new Rectangle(
-                        GAP, currentY,
-                        UIDesignConstants.BUTTON_WIDTH_133, UIDesignConstants.BUTTON_HEIGHT
-                    );
+                    // Only Y follows the filters, so that X, Width and Height from the INI file are kept.
+                    btnResetDefaults.Y = currentY;
                 }
                 UpdateScrollContentHeight();
             }

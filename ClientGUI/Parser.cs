@@ -18,14 +18,15 @@
 * 
 *********************************************************************/
 
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+
 using ClientCore;
 
 using Rampastring.Tools;
 using Rampastring.XNAUI;
 using Rampastring.XNAUI.XNAControls;
-
-using System;
-using System.Collections.Generic;
 
 namespace ClientGUI
 {
@@ -103,6 +104,11 @@ namespace ClientGUI
             return value;
         }
 
+        /// <summary>
+        /// The control in whose tree expressions look up controls by name.
+        /// </summary>
+        public XNAControl PrimaryControl => primaryControl;
+
         public void SetPrimaryControl(XNAControl primaryControl)
         {
             this.primaryControl = primaryControl;
@@ -171,6 +177,10 @@ namespace ClientGUI
                 {
                     value = GetFunctionValue();
                 }
+                else
+                {
+                    throw UnexpectedCharacter(c);
+                }
             }
         }
 
@@ -202,8 +212,38 @@ namespace ClientGUI
             }
             else
             {
-                throw new INIConfigException("Unexpected character " + c + " when parsing input: " + Input);
+                throw UnexpectedCharacter(c);
             }
+        }
+
+        /// <summary>
+        /// Creates the exception for a character that cannot start a value or an operator
+        /// at the current position. A character that is invisible or does not show on its own
+        /// is written as its code point, such as U+200B.
+        /// </summary>
+        private INIConfigException UnexpectedCharacter(char c)
+        {
+            string character = IsVisibleOnItsOwn(c)
+                ? $"'{c}'"
+                : FormattableString.Invariant($"U+{(int)c:X4}");
+
+            return new INIConfigException(FormattableString.Invariant(
+                $"Unexpected character {character} at position {tokenPlace + 1} in expression: {Input}"));
+        }
+
+        /// <summary>
+        /// False for whitespace, control and format characters (such as U+200B and U+FEFF), combining marks,
+        /// surrogates, and private-use or unassigned code points: written between quotes, these are invisible
+        /// or change how the text around them looks.
+        /// </summary>
+        private static bool IsVisibleOnItsOwn(char c)
+        {
+            if (char.IsWhiteSpace(c))
+                return false;
+
+            return CharUnicodeInfo.GetUnicodeCategory(c) is not (UnicodeCategory.Control or UnicodeCategory.Format
+                or UnicodeCategory.NonSpacingMark or UnicodeCategory.EnclosingMark or UnicodeCategory.Surrogate
+                or UnicodeCategory.PrivateUse or UnicodeCategory.OtherNotAssigned);
         }
 
         private void SkipWhitespace()
@@ -214,7 +254,7 @@ namespace ClientGUI
                     return;
 
                 char c = Input[tokenPlace];
-                if (c == ' ' || c == '\r' || c == '\n')
+                if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
                     tokenPlace++;
                 else
                     break;
@@ -259,32 +299,23 @@ namespace ClientGUI
             SkipWhitespace();
             ConsumeChar(')');
 
-            if (paramName == "$ParentControl")
-            {
-                if (parsingControl.Parent == null)
-                    throw new INIConfigException("$ParentControl used for control that has no parent: " + parsingControl.Name);
-
-                paramName = parsingControl.Parent.Name;
-            }
-            else if (paramName == "$Self")
-            {
-                paramName = parsingControl.Name;
-            }
+            if (paramName == "$ParentControl" && parsingControl.Parent == null)
+                throw new INIConfigException("$ParentControl used for control that has no parent: " + parsingControl.Name);
 
             switch (functionName)
             {
                 case "getX":
-                    return GetControl(paramName).X;
+                    return GetArgumentControl(paramName).X;
                 case "getY":
-                    return GetControl(paramName).Y;
+                    return GetArgumentControl(paramName).Y;
                 case "getWidth":
-                    return GetControl(paramName).Width;
+                    return GetArgumentControl(paramName).Width;
                 case "getHeight":
-                    return GetControl(paramName).Height;
+                    return GetArgumentControl(paramName).Height;
                 case "getBottom":
-                    return GetControl(paramName).Bottom;
+                    return GetArgumentControl(paramName).Bottom;
                 case "getRight":
-                    return GetControl(paramName).Right;
+                    return GetArgumentControl(paramName).Right;
                 case "horizontalCenterOnParent":
                     parsingControl.CenterOnParentHorizontally();
                     return parsingControl.X;
@@ -293,8 +324,28 @@ namespace ClientGUI
             }
         }
 
+        /// <summary>
+        /// Finds the control that a function argument stands for. <c>$Self</c> is the control whose expression
+        /// is parsed and <c>$ParentControl</c> is its parent, even if the parent is outside the tree of the
+        /// primary control or another control in that tree has the same name. Any other argument is a name,
+        /// looked up in the tree of the primary control.
+        /// </summary>
+        private XNAControl GetArgumentControl(string paramName)
+        {
+            if (paramName == "$Self")
+                return parsingControl;
+
+            if (paramName == "$ParentControl")
+                return parsingControl.Parent;
+
+            return GetControl(paramName);
+        }
+
         private void ConsumeChar(char token)
         {
+            if (IsEndOfInput())
+                throw new INIConfigException($"Parse error: expected '{token}' in expression {Input}. Instead reached the end of the expression.");
+
             if (Input[tokenPlace] != token)
                 throw new INIConfigException($"Parse error: expected '{token}' in expression {Input}. Instead encountered '{Input[tokenPlace]}'.");
 
