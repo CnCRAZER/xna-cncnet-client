@@ -481,7 +481,7 @@ namespace ClientCore
         /// <summary>
         /// Base URL for the CnCNet API, typically ends with /api/v1/.
         /// </summary>
-        public string CnCNetApiUrl => clientDefinitionsIni.GetStringValue(SETTINGS, "CnCNetAPIUrl", "http://cncnet-api/api/v1/");
+        public string CnCNetApiUrl => clientDefinitionsIni.GetStringValue(SETTINGS, "CnCNetAPIUrl", "https://ladder.cncnet.org/api/v1/");
 
         /// <summary>
         /// The ladder abbreviation used for creating player nicknames via the CnCNet API.
