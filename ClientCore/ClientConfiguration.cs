@@ -490,6 +490,12 @@ namespace ClientCore
         public string CnCNetLadderAbbrev => clientDefinitionsIni.GetStringValue(SETTINGS, "CnCNetLadderAbbrev", "custom");
 
         /// <summary>
+        /// Base URL of the API that knows which players in the CnCNet lobby are logged in to an account.
+        /// If it's empty, the lobby doesn't show who is logged in. See Docs/AccountSessions.md.
+        /// </summary>
+        public string CnCNetLobbyApiUrl => clientDefinitionsIni.GetStringValue(SETTINGS, "CnCNetLobbyApiUrl", string.Empty);
+
+        /// <summary>
         /// The name of the executable in the main game directory that selects
         /// the correct main client executable.
         /// For example, DTA.exe in case of DTA.
