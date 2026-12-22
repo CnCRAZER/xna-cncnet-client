@@ -16,6 +16,9 @@
   <ItemGroup>
     <ProjectReference Include="..\ClientCore\ClientCore.csproj" />
   </ItemGroup>
+  <ItemGroup Condition="'$(TargetFrameworkIdentifier)' == '.NETFramework'">
+    <Reference Include="System.Net.Http" />
+  </ItemGroup>
   <ItemGroup>
     <None Include="Launch\Golden\**\*.ini" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
