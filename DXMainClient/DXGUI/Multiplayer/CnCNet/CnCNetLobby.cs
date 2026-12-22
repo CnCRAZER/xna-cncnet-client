@@ -2022,21 +2022,17 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
 
             if (!connectionManager.IsConnected && !connectionManager.IsAttemptingConnection)
             {
-                if (ClientConfiguration.Instance.UseCnCNetAPI)
-                {
-                    if (CnCNetAPI.Instance.IsAuthed)
-                    {
-                        ShowAccountLoginPrompt();
-                    }
-                    else
-                    {
-                        RestoreAccountLogin();
-                    }
-                }
-                else
+                if (!ClientConfiguration.Instance.UseCnCNetAPI)
                 {
                     loginWindow.Enable();
                     loginWindow.LoadSettings();
+                }
+                else if (!IsLoginDialogOpen)
+                {
+                    if (CnCNetAPI.Instance.IsAuthed)
+                        ShowAccountLoginPrompt();
+                    else
+                        RestoreAccountLogin();
                 }
             }
 
@@ -2047,8 +2043,14 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
 
         public string GetSwitchName() => "CnCNet Lobby".L10N("Client:Main:CnCNetLobby");
 
-        /// <summary>Whether the game creation, login or password window is open over the lobby.</summary>
-        public bool HasDialogOpen => ((XNAControl)gameCreationPanel.Tag).Enabled || loginWindow.Enabled || passwordRequestWindow.Enabled;
+        /// <summary>Whether the game creation, login, account or password window is open over the lobby.</summary>
+        public bool HasDialogOpen => ((XNAControl)gameCreationPanel.Tag).Enabled || IsLoginDialogOpen || passwordRequestWindow.Enabled;
+
+        /// <summary>Whether one of the windows that lead to connecting to CnCNet is open.</summary>
+        private bool IsLoginDialogOpen => loginWindow.Enabled
+            || accountLoginPrompt?.Enabled == true
+            || accountLoginWindow?.Enabled == true
+            || accountManagerWindow?.Enabled == true;
 
         private bool CanReceiveInvitationMessagesFrom(string username)
         {
