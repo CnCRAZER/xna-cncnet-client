@@ -12,6 +12,5 @@ public enum LaunchCancelReason
     LobbyChanged = 1,
     PlayerNotReady = 2,
     PlayerLeft = 3,
-    RoomUnlocked = 4,
-    HostStopped = 5,
+    HostStopped = 4,
 }

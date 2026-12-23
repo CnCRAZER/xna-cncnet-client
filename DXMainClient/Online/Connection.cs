@@ -1080,7 +1080,6 @@ namespace DTAClient.Online
                     case QueuedMessageType.WHOIS_MESSAGE:
                     case QueuedMessageType.GAME_CHEATER_MESSAGE:
                     case QueuedMessageType.GAME_NEGOTIATION_MESSAGE:
-                    case QueuedMessageType.GAME_LOBBY_SETTINGS_MESSAGE:
                         AddSpecialQueuedMessage(qm);
                         break;
                     case QueuedMessageType.INSTANT_MESSAGE:

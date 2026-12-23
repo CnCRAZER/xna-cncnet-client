@@ -73,13 +73,12 @@ namespace DTAClient.DXGUI.Multiplayer
                     message.DateTime.ToShortTimeString(), message.SenderName, message.Message), FontIndex);
             }
 
-            // LastIndex is too low for this check while a message with several lines is only partly visible at the top.
-            bool wasScrolledToBottom = IsScrolledToBottom();
-
             AddItem(listBoxItem);
 
-            if (wasScrolledToBottom)
+            if (LastIndex >= Items.Count - 2)
+            {
                 ScrollToBottom();
+            }
         }
     }
 }

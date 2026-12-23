@@ -536,11 +536,6 @@ public class V3TunnelNegotiationManager
     public bool LaunchConnectivityCheckInProgress { get; private set; }
 
     /// <summary>
-    /// True if the launch was cancelled while the pre-launch connectivity check was running.
-    /// </summary>
-    public bool LaunchConnectivityCheckCancelled { get; private set; }
-
-    /// <summary>
     /// How long (ms) the pre-launch check waits for every player's report.
     /// </summary>
     private const int LAUNCH_CHECK_TIMEOUT_MS = 3000;
@@ -556,7 +551,6 @@ public class V3TunnelNegotiationManager
     public void BeginLaunchConnectivityCheck(Action onVerified, Action? onAborted = null)
     {
         LaunchConnectivityCheckInProgress = true;
-        LaunchConnectivityCheckCancelled = false;
         host.AddNotice("Verifying player connections...".L10N("Client:Main:VerifyingConnections"), Color.White);
 
         var remotes = _v3PlayerInfos.Where(p => p.Name != ProgramConstants.PLAYERNAME).ToList();
@@ -618,12 +612,6 @@ public class V3TunnelNegotiationManager
         });
     }
 
-    /// <summary>
-    /// Cancels the launch that a running pre-launch connectivity check belongs to. The check itself
-    /// can't be stopped, so its result is ignored and none of its callbacks are invoked.
-    /// </summary>
-    public void CancelLaunchConnectivityCheck() => LaunchConnectivityCheckCancelled = true;
-
     // Receive thread. First report per peer wins; resent duplicates are ignored.
     private void OnProbeReportReceived(uint reporterId, List<uint> unreachableIds)
         => _probeReports?.TryAdd(reporterId, unreachableIds);
@@ -631,9 +619,6 @@ public class V3TunnelNegotiationManager
     private void FinishLaunchConnectivityCheck(LaunchProbeResult result, Action onVerified, Action? onAborted)
     {
         LaunchConnectivityCheckInProgress = false;
-
-        if (LaunchConnectivityCheckCancelled)
-            return;
 
         if (!host.IsHost || host.TunnelMode != TunnelMode.V3Dynamic || host.Players.Count <= 1)
         {
