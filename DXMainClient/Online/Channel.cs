@@ -219,13 +219,14 @@ namespace DTAClient.Online
                 UserGameIndexUpdated?.Invoke(this, new ChannelUserEventArgs(user));
         }
 
-        public void OnUserNameChanged(string oldUserName, string newUserName)
+        public void OnUserNameChanged(string oldUserName, string newUserName, bool isFriend)
         {
             var user = users.Find(oldUserName);
             if (user != null)
             {
                 users.Remove(oldUserName);
                 RemoveStaleUser(newUserName);
+                user.IsFriend = isFriend; // The friend list holds nicknames
                 users.Add(newUserName, user);
                 UserNameChanged?.Invoke(this, new UserNameChangedEventArgs(oldUserName, user.IRCUser));
             }
