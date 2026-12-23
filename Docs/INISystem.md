@@ -528,7 +528,7 @@ Use this control type for game lobby dropdowns in `GameLobbyBase.ini`. Inherits 
 
 #### XNAOptionsPanel Controls
 
-Following controls are only available as children of `XNAOptionsPanel` and derived controls. These currently use basic control properties only.
+Following controls are only available as children of `XNAOptionsPanel` and derived controls. They can use dynamic control properties if the options window has its own INI file, see [Dynamic Control Properties in Other Windows](#dynamic-control-properties-in-other-windows).
 
 ##### [SettingCheckBox](https://github.com/CnCNet/xna-cncnet-client/blob/develop/DTAConfig/Settings/SettingCheckBox.cs)
 
@@ -652,16 +652,28 @@ Valid file operation options available for files defined for `FileSettingCheckBo
 
 Dynamic Control Properties CAN use constants.
 
-These can ONLY be used in parent controls that inherit the `INItializableWindow` class.
-
 ```ini
 $X=10            ; integer, the X location of the control  
 $Y=20            ; integer, the Y location of the control  
 $Width=50        ; integer, the Width of the control  
 $Height=10       ; integer, the Height of the control  
-$TextAnchor=LEFT ; enum (NONE | LEFT | RIGHT | HORIZONTAL_CENTER | TOP | BOTTOM | VERTICAL_CENTER),
+$TextAnchor=LEFT ; enum (NONE | LEFT | RIGHT | HORIZONTAL_CENTER | TOP | BOTTOM | VERTICAL_CENTER | CENTER),
                  ;          this will set a text anchor in label draw box.
+$AnchorPoint=0,0 ; 2 integers, labels only, the point that $TextAnchor uses. Write it after $TextAnchor.
+                 ;          Without it, a label with a $TextAnchor jumps to the upper left corner of
+                 ;          its parent when its text changes.
+$CC00=           ; name:type, declares a child of this control, e.g. $CC00=lblExample:XNALabel.
+$LeftClickAction=Disable ; a click on the control disables the window. Disable is the only value.
+NextControl=     ; string, text boxes only, the control that gets the focus with Tab.
+PreviousControl= ; string, text boxes only, the control that gets the focus with Shift+Tab.
 ```
+
+Dynamic control properties can use the position and the size of other controls: `getX(name)`, `getY(name)`, `getWidth(name)`, `getHeight(name)`, `getRight(name)` and `getBottom(name)`. `$Self` is the control of the section, and `$ParentControl` is its parent. Other names are looked up in the whole window, so keep the names that expressions use unique in the window.
+
+Expressions can use `+`, `-`, `*`, `/` and parentheses. There is no operator precedence: `*` and `/` apply to everything before them and everything after them. Use only one of them in an expression, at its end, for example `(getWidth($ParentControl) - getWidth($Self)) / 2` or `getWidth($ParentControl) - 12 - (getWidth($Self) / 2)`.
+
+- Windows that inherit the `INItializableWindow` class, such as the game lobbies, read the keys of each section in order. A `$CC` key creates its control and reads its section before the next key is read.
+- Other windows read dynamic control properties from their own INI file only. See [Dynamic Control Properties in Other Windows](#dynamic-control-properties-in-other-windows).
 
 ### Dynamic Control Property Examples
 
@@ -677,6 +689,68 @@ $Height=100
 $Height=MY_HEIGHT_CONSTANT
 ```
 
+### Dynamic Control Properties in Other Windows
+
+Windows that are built in code, such as the main menu, the options window and the LAN lobby, read dynamic control properties since 3.0.1.
+
+- They read them only from their own INI file, `<WindowName>.ini`, in the theme folder or in the `Resources` folder, including what the file takes in through `BasedOn` and `$BaseSection`. A window that uses `GenericWindow.ini` because it has no file of its own reads no dynamic control properties.
+- The order is:
+  1. the basic properties of the window's section, or of `[GenericWindow]` if the file has no section for the window;
+  2. `$X`, `$Y`, `$Width` and `$Height` of the window's section;
+  3. `[ExtraControls]` and the basic properties of the other controls, children before their parents;
+  4. the dynamic properties of the window and its controls, parents before their children. The keys of step 2 are evaluated again from the values after step 1, so `$Width=getWidth($Self) + 100` adds 100 once;
+  5. `NextControl` and `PreviousControl` of text boxes.
+- In step 4, controls with the same parent are read in the order in which the code has added them, not in the order of the file. An expression that names a control which is read later uses the position and the size that this control has before its dynamic properties, without an error. To read a control earlier, name it in a `$CC` key of its parent's section, as `btnOptions` in the example below.
+- Basic properties that place a control inside its parent, such as `DistanceFromRightBorder` and `FillHeight`, use the dynamic size of the window, but not the dynamic size of their own control. Use an expression for that.
+- A window's own INI file replaces `GenericWindow.ini`, and a section for the window replaces `[GenericWindow]`. To keep the properties of both, add `BasedOn=GenericWindow.ini` to `[INISystem]` and `$BaseSection=GenericWindow` to the section. `$BaseSection` does nothing if the file has no `[GenericWindow]`, its own or from `BasedOn`.
+- `BasedOn` looks in the folder of the INI file. In a theme folder without its own `GenericWindow.ini`, write `BasedOn=../GenericWindow.ini`. In the `Resources` folder, `BasedOn=$THEME_DIR$/GenericWindow.ini,GenericWindow.ini` takes the file of the theme first, if the theme has one, and what that file lacks from `Resources`.
+- A `$CC` key with the name of a control that the code has built reads that control's dynamic properties at that point instead of creating a second control. The type must be the control's type or a type that it inherits.
+- `[ExtraControls]` (`0=name:Type`) works as before. `[$ExtraControls]` is read by `INItializableWindow` only.
+- A window inside another window, such as the game creation window inside the CnCNet lobby, reads its own INI file.
+- The options panels, such as `[DisplayOptionsPanel]`, read dynamic control properties from `OptionsWindow.ini`. `$ParentControl` in the section of a panel is the options window, and `$LeftClickAction=Disable` disables the options window.
+- Code that moves a window after it has read its INI file, for example to center it on the screen, still wins.
+- An error in a dynamic control property stops the client with a message that names the INI file, the section and the key.
+
+```ini
+; LANLobby.ini in the Resources folder
+[INISystem]
+BasedOn=GenericWindow.ini    ; the frame of the window and [GenericWindow]
+
+[LANLobby]
+$BaseSection=GenericWindow   ; needs BasedOn=GenericWindow.ini
+$Width=RESOLUTION_WIDTH - 64
+
+[btnMainMenu]
+$Width=200
+$X=getWidth($ParentControl) - getWidth($Self) - 12 ; instead of DistanceFromRightBorder=12
+
+; MainMenu.ini
+[MainMenu]
+$CC00=btnOptions:XNAClientButton ; built by the code, reads [btnOptions] now
+$CC01=lblNote:XNALabel           ; not built by the code, creates the label
+
+[btnOptions]
+$Y=getBottom(btnLan) + 20
+
+[lblNote]
+Text=Have fun!
+$X=getRight(btnOptions) + 10
+$Y=getY(btnOptions)
+```
+
+### Controls That the Code Builds Later
+
+Some controls are built after their window has read its INI file. Since 3.0.1, they read their sections from that file when they are built. In an `INItializableWindow` a control reads its own section; in other windows it reads its section and those of its descendants.
+
+- `btnChangeTunnel` in `GameLoadingLobby.ini`, or `GenericWindow.ini`.
+- `icon<name>Filter`, `lbl<name>Filter`, `dd<name>Filter`, `dividerGameOptionFiltersTop` and `dividerGameOptionFiltersBottom` in `CnCNetLobby.ini`, when the game filters are first opened. `<name>` is the name of the game lobby check box or drop-down, for example `ddchkShortGameFilter`.
+- `mapContextMenu`, `searchContextMenu` and `loadSaveGameOptionsMenu` in the INI files of the game lobbies.
+- `playerStatusIndicator0` to `playerStatusIndicator7` in `CnCNetGameLobby.ini` and `LANGameLobby.ini`.
+- `MapSharingConfirmationPanel` and `GlobalContextMenu` in `CnCNetGameLobby.ini`.
+- `lblGameInProgress` in `GameInProgressWindow.ini`, or `GenericWindow.ini`.
+
+Other sections of the window cannot name these controls in expressions or `$CC` keys, because the controls do not exist yet. The sections of the game filters can name every filter: they are read one filter after the other, in each the icon first, then the label and the drop-down. An error in the sections of the game filters shows when the filters are first opened. Controls that the code builds again each time the data changes, such as list items and the option icons of the game information panel, read no INI file.
+
 ## Window Properties
 
 Children of [XNAWindow](https://github.com/CnCNet/xna-cncnet-client/blob/develop/ClientGUI/XNAWindow.cs) that define their own properties.
@@ -689,6 +763,55 @@ Children of [XNAWindow](https://github.com/CnCNet/xna-cncnet-client/blob/develop
 RandomBackgroundTextures=  ; comma-separated list of strings,
                            ; paths of files to use randomly as BackgroundTexture
 ```
+
+### Panels Outside Windows
+
+Since 3.0.1, these panels read an INI file of their own, from the theme folder or the `Resources` folder, with basic and dynamic control properties. The client ships none of these files. There is no `[ExtraControls]` section and no `GenericWindow.ini` fallback; use `$CC` keys to add controls.
+
+```ini
+; TopBar.ini
+[TopBar]                         ; controls: btnMainButton, btnCnCNetLobby, btnPrivateMessages, btnOptions,
+                                 ; btnLogout, lblTime, lblDate, lblConnectionStatus, and with
+                                 ; DisplayPlayerCountInTopBar=true also lblCnCNetStatus, lblCnCNetPlayerCount
+
+; ChoiceNotificationBox.ini
+[ChoiceNotificationBox]          ; the game invitation box, read when an invitation arrives
+                                 ; controls: lblHeader, gameIconPanel, lblSender, lblChoiceText,
+                                 ; affirmativeButton, negativeButton
+
+; PrivateMessageNotificationBox.ini
+[PrivateMessageNotificationBox]  ; controls: lblHeader, linePanel, lblHint, gameIconPanel, lblSender, lblMessage
+
+; GameInProgressOverlay.ini
+[GameInProgressOverlay]          ; contains the GameInProgressWindow window, which reads its own file
+```
+
+- These panels have no parent, so their own sections cannot use `$ParentControl`. Use `RESOLUTION_WIDTH` and `RESOLUTION_HEIGHT` instead.
+- The top bar and both boxes slide in from above the screen, so `Y` and `$Y` in their own sections have no effect.
+- The top bar centers `lblConnectionStatus` each time the status changes, unless the label has a `TextAnchor`. Such a label needs an `AnchorPoint` too.
+- The code sets the texts of the time, date, status, sender and message labels, and the background of `gameIconPanel`, at run time.
+
+### Which INI File Configures Which Window
+
+Windows without a file of their own read `GenericWindow.ini`. The stock client has no file for the windows marked with `*`. [INITemplates](INITemplates/README.md) has templates for the windows and panels that are built in code, with their controls and the stock layout.
+
+- Built from their INI file (`INItializableWindow`): `SkirmishLobby.ini`, `CnCNetGameLobby.ini` and `LANGameLobby.ini` (`[MultiplayerGameLobby]`), `CampaignTagSelector.ini`.
+- Built in code, then read their own INI file: `LoadingScreen.ini`, `PrivacyNotification.ini`*, `MainMenu.ini`, `OptionsWindow.ini` (with the options panels), `HotkeyConfigurationWindow.ini`*, `StatisticsWindow.ini`, `ExtrasWindow.ini`, `GameLoadingWindow.ini`* (with `[ReplaysPanel]`), `CampaignSelector.ini`, `CheaterScreen.ini`, `UpdateQueryWindow.ini`*, `ManualUpdateQueryWindow.ini`*, `UpdateWindow.ini`*, `MessageBox.ini`*, `GameInProgressWindow.ini`*, `LANLobby.ini` and `CnCNetLobby.ini` (with `[panelGameInformation]`, and the game filters in the CnCNet lobby), `LANGameCreationWindow.ini`*, `CnCNetLoginWindow.ini`*, `GameCreationWindow.ini`* and `GameCreationWindow_Advanced.ini`*, `PasswordRequestWindow.ini`*, `PrivateMessagingWindow.ini`*, `GameLobbySettingsWindow.ini`*, `TunnelSelectionWindow.ini`*, `LoadOrSaveGameOptionPresetWindow.ini`*, `GameLoadingLobby.ini`* (CnCNet and LAN).
+- Panels with their own INI file: see [Panels Outside Windows](#panels-outside-windows).
+- Not configurable: the tunnel negotiation status panel, the darkening panels behind windows, the rows of the team start mapping panel, the start location indicators of the map preview, column headers and tooltips.
+
+### Controls Named in 3.0.1
+
+These controls had no name before 3.0.1, so no INI section could reach them.
+
+- `lblMessageBoxCaption`, `pnlMessageBoxLine`, `lblMessageBoxDescription` in message boxes.
+- `btnCancelUpdate` in the update window.
+- `btnCancelPreset` in the game option preset window.
+- `panelPlayers` in the game loading lobbies.
+- `mclbRecentPlayerList` in the private messaging window. Its lists are now `mclbRecentPlayerList_lb0` to `mclbRecentPlayerList_lb2` instead of `_lb0` to `_lb2`.
+- `lblGameInfoTitle`, `lblGameInfoGameMode`, `lblGameInfoMap`, `lblGameInfoHost`, `lblGameInfoPing`, `lblGameInfoVersion`, `lblGameInfoSkillLevel`, `lblGameInfoPlayers`, `lblGameInfoPlayerName0` to `lblGameInfoPlayerName7`, `pnlGameInfoIconLegend` and `pnlGameInfoGameOptions` in the game information panel of the LAN and CnCNet lobbies. The code sets their texts, their visibility and the position of the panel when a game is selected.
+- `dividerGameOptionFiltersTop`, `dividerGameOptionFiltersBottom` in the game filters of the CnCNet lobby.
+- `GameInProgressOverlay` and `lblGameInProgress`.
 
 ## [CampaignSelector](https://github.com/CnCNet/xna-cncnet-client/blob/develop/DXMainClient/DXGUI/Campaign/CampaignSelector.cs)
 
