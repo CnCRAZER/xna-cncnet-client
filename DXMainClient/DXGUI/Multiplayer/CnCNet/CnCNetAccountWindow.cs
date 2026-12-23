@@ -3,7 +3,12 @@
 using System;
 using System.Threading.Tasks;
 
+using ClientCore;
+using ClientCore.Extensions;
+
 using ClientGUI;
+
+using DTAClient.Domain.Multiplayer.CnCNet;
 
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Input;
@@ -45,6 +50,31 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             label.Y = y;
 
             return label;
+        }
+
+        protected XNATextBox CreateNicknameBox(string name) => new XNATextBox(WindowManager)
+        {
+            Name = name,
+            MaximumTextLength = Math.Min(CnCNetAPI.MAX_NICKNAME_LENGTH, ClientConfiguration.Instance.MaxNameLength),
+            IMEDisabled = true
+        };
+
+        /// <summary>Checks whether a nickname is allowed, and shows an error if it isn't.</summary>
+        protected bool CheckNickname(string? nickname, int minLength)
+        {
+            if (NameValidator.IsNameValid(nickname, out string errorMessage) != NameValidationError.None)
+            {
+                ShowError(errorMessage);
+                return false;
+            }
+
+            if (nickname!.Length < minLength)
+            {
+                ShowError(string.Format("Your nickname must have at least {0} characters.".L10N("Client:CnCNet:NicknameTooShort"), minLength));
+                return false;
+            }
+
+            return true;
         }
 
         /// <summary>Adds a button at the bottom of the window.</summary>

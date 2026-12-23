@@ -28,6 +28,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
         private XNALabel lblAccounts = null!;
         private XNAClientButton btnConnect = null!;
         private XNAClientButton btnLogout = null!;
+        private XNAClientButton btnSwitchMode = null!;
 
         private bool isRequestInProgress;
 
@@ -37,13 +38,8 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             ClientRectangle = new Rectangle(0, 0, 400, 200);
 
             ddAccounts = new XNADropDown(WindowManager) { Name = "ddAccounts", ClientRectangle = new Rectangle(100, 50, 200, 19) };
-            tbNewNickname = new XNATextBox(WindowManager)
-            {
-                Name = "tbNewNickname",
-                ClientRectangle = new Rectangle(100, 50, 200, 21),
-                MaximumTextLength = Math.Min(CnCNetAPI.MAX_NICKNAME_LENGTH, ClientConfiguration.Instance.MaxNameLength),
-                IMEDisabled = true
-            };
+            tbNewNickname = CreateNicknameBox("tbNewNickname");
+            tbNewNickname.ClientRectangle = new Rectangle(100, 50, 200, 21);
 
             AddChild(ddAccounts);
             AddChild(tbNewNickname);
@@ -52,6 +48,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             btnConnect = AddButton("btnConnect", "Connect".L10N("Client:CnCNet:ConnectButton"), MARGIN, ConnectWithNickname);
             btnCreate = AddButton("btnCreate", "Create".L10N("Client:CnCNet:CreateButton"), MARGIN, CreateNickname);
             btnLogout = AddButton("btnLogout", "Logout".L10N("Client:CnCNet:LogoutButton"), Width - 104, LogOut);
+            btnSwitchMode = AddButton("btnSwitchMode", string.Empty, (Width - 110) / 2, () => SetMode(!ddAccounts.Visible), 110);
             lblError = AddLabel("lblError", string.Empty, 80, MARGIN);
             lblError.FontIndex = 0;
             lblError.TextColor = Color.Red;
@@ -72,6 +69,14 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
                 CreateNickname();
             else
                 ConnectWithNickname();
+        }
+
+        /// <summary>Opens the window for a new account, creates its nickname and connects with it. The user can choose another one if that fails.</summary>
+        public void ConnectWithNewNickname(string nickname)
+        {
+            Enable();
+            tbNewNickname.Text = nickname;
+            CreateNickname();
         }
 
         private void LogOut()
@@ -96,34 +101,27 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
         }
 
         private void CreateNickname()
-            => SendNicknameRequest(tbNewNickname.Text.Trim(), CnCNetAPI.MIN_NICKNAME_LENGTH, CnCNetAPI.Instance.CreatePlayerAsync,
-                "Failed to create nickname.".L10N("Client:CnCNet:CreateNicknameFailed"), () => tbNewNickname.Text = string.Empty);
+        {
+            string nickname = tbNewNickname.Text.Trim();
+            string defaultError = "Failed to create nickname.".L10N("Client:CnCNet:CreateNicknameFailed");
+
+            SendNicknameRequest(nickname, CnCNetAPI.MIN_NICKNAME_LENGTH, CnCNetAPI.Instance.CreatePlayerAsync, defaultError, () =>
+            {
+                tbNewNickname.Text = string.Empty;
+                ddAccounts.SelectedIndex = ddAccounts.Items.FindIndex(item => string.Equals(item.Text, nickname, StringComparison.OrdinalIgnoreCase));
+                ConnectWithNickname();
+            });
+        }
 
         private void SendNicknameRequest(string? nickname, int minLength, Func<string, Task<bool>> request, string defaultError, Action onSuccess)
         {
-            if (isRequestInProgress)
+            if (isRequestInProgress || !CheckNickname(nickname, minLength))
                 return;
 
             lblError.Text = string.Empty;
-
-            if (string.IsNullOrEmpty(nickname))
-                return;
-
-            if (NameValidator.IsNameValid(nickname, out string errorMessage) != NameValidationError.None)
-            {
-                ShowError(errorMessage);
-                return;
-            }
-
-            if (nickname.Length < minLength)
-            {
-                ShowError(string.Format("Your nickname must have at least {0} characters.".L10N("Client:CnCNet:NicknameTooShort"), minLength));
-                return;
-            }
-
             SetRequestInProgress(true);
 
-            SendRequest(() => request(nickname), success =>
+            SendRequest(() => request(nickname!), success =>
             {
                 SetRequestInProgress(false);
 
@@ -142,6 +140,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             btnConnect.AllowClick = !inProgress;
             btnCreate.AllowClick = !inProgress;
             btnLogout.AllowClick = !inProgress;
+            btnSwitchMode.AllowClick = !inProgress;
         }
 
         private void PopulateAccountList()
@@ -169,6 +168,13 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             // Create new nickname mode
             SetVisible(tbNewNickname, !selectMode);
             SetVisible(btnCreate, !selectMode);
+
+            // Without a nickname there is nothing to select
+            SetVisible(btnSwitchMode, ddAccounts.Items.Count > 0);
+
+            btnSwitchMode.Text = selectMode
+                ? "New Nickname".L10N("Client:CnCNet:NewNicknameButton")
+                : "Back".L10N("Client:CnCNet:BackButton");
 
             lblTitle.Text = selectMode
                 ? "YOUR NICKNAMES".L10N("Client:CnCNet:YourNicknamesTitle")

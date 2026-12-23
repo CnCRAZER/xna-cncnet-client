@@ -120,6 +120,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
 
         private CnCNetAccountLoginPrompt accountLoginPrompt;
         private CnCNetAccountLoginWindow accountLoginWindow;
+        private CnCNetAccountRegisterWindow accountRegisterWindow;
         private CnCNetAccountManagerWindow accountManagerWindow;
 
         /// <summary>Knows who is logged in to an account. Null if the client has no lobby API.</summary>
@@ -693,13 +694,18 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
                 accountLoginWindow = new CnCNetAccountLoginWindow(WindowManager);
                 accountLoginWindow.Cancel += (_, _) => accountLoginPrompt.Enable();
                 accountLoginWindow.LoginSuccess += (_, _) => accountManagerWindow.Enable();
+                accountLoginWindow.Register += (_, _) => accountRegisterWindow.Enable();
+
+                accountRegisterWindow = new CnCNetAccountRegisterWindow(WindowManager);
+                accountRegisterWindow.Cancel += (_, _) => accountLoginWindow.Enable();
+                accountRegisterWindow.AccountCreated += (_, _) => accountManagerWindow.ConnectWithNewNickname(accountRegisterWindow.Nickname);
 
                 accountManagerWindow = new CnCNetAccountManagerWindow(WindowManager);
                 accountManagerWindow.Logout += AccountManagerWindow_Logout;
                 accountManagerWindow.Connect += AccountManagerWindow_Connect;
                 accountManagerWindow.LoginExpired += AccountManagerWindow_LoginExpired;
 
-                foreach (var window in new CnCNetAccountWindow[] { accountLoginPrompt, accountLoginWindow, accountManagerWindow })
+                foreach (var window in new CnCNetAccountWindow[] { accountLoginPrompt, accountLoginWindow, accountRegisterWindow, accountManagerWindow })
                 {
                     var panel = new DarkeningPanel(WindowManager);
                     panel.Alpha = 0.0f;
@@ -2060,6 +2066,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
         private bool IsLoginDialogOpen => loginWindow.Enabled
             || accountLoginPrompt?.Enabled == true
             || accountLoginWindow?.Enabled == true
+            || accountRegisterWindow?.Enabled == true
             || accountManagerWindow?.Enabled == true;
 
         private bool CanReceiveInvitationMessagesFrom(string username)

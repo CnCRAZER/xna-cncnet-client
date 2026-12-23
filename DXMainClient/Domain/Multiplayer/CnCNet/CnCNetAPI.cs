@@ -22,8 +22,8 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
     {
         public event EventHandler? AccountUpdated;
 
-        // Registration URL is separate (web)
-        public const string API_REGISTER_URL = "https://ladder.cncnet.org/auth/register";
+        // Registration URL is separate (web). The user can open it if the client can't send the website's forms.
+        public static string RegisterUrl => GetUri(WEB_REGISTER).AbsoluteUri;
 
         // The server's limits for new nicknames
         public const int MIN_NICKNAME_LENGTH = 3;
@@ -35,6 +35,10 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
         private const string API_PLAYER_USERNAMES = "player/usernames"; // POST
         private const string API_PLAYER_CREATE = "player/create"; // POST
         private const string API_PLAYER_STATUS = "player/status"; // POST
+
+        // Forms of the website that runs the API, for what the API can't do
+        private const string WEB_REGISTER = "/auth/register";
+        private const string WEB_VERIFY_EMAIL = "/account/verify";
 
         public static CnCNetAPI Instance { get; } = new CnCNetAPI();
 
@@ -173,6 +177,41 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
             return true;
         }
 
+        /// <summary>Creates an account like the website's registration form does, and logs in to it.</summary>
+        public async Task<bool> RegisterAsync(string name, string email, string password)
+        {
+            using var handler = new HttpClientHandler();
+            using var website = new HttpClient(handler) { Timeout = httpClient.Timeout };
+
+            // The website only accepts a form with the cookies of an earlier visit, and with the token in them as a header
+            if (await SendRequestAsync(HttpMethod.Get, WEB_REGISTER, authenticated: false, client: website) == null)
+                return false;
+
+            string token = handler.CookieContainer.GetCookies(GetUri(WEB_REGISTER))["XSRF-TOKEN"]?.Value ?? string.Empty;
+            website.DefaultRequestHeaders.Add("X-XSRF-TOKEN", Uri.UnescapeDataString(token));
+
+            var form = new Dictionary<string, string>
+            {
+                ["name"] = name,
+                ["email"] = email,
+                ["password"] = password,
+                ["password_confirmation"] = password
+            };
+
+            if (await SendRequestAsync(HttpMethod.Post, WEB_REGISTER, form, authenticated: false, website) == null)
+                return false;
+
+            // Asks for the email with the confirmation link. If this fails, the server sends it before the first ranked match.
+            await SendRequestAsync(HttpMethod.Post, WEB_VERIFY_EMAIL, authenticated: false, client: website);
+
+            if (await LoginAsync(email, password, stayLoggedIn: true))
+                return true;
+
+            ErrorMessage = "Your account was created, but the login failed. Press Cancel and log in.".L10N("Client:CnCNet:RegisteredLoginFailed");
+
+            return false;
+        }
+
         public void Logout()
         {
             lock (tokenLocker)
@@ -237,7 +276,8 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
 
         /// <summary>
         /// Makes sure the nickname is active on the ladder this month. Nicknames start every month inactive.
-        /// Returns false if the server refused, for example because the user already has the maximum number of active nicknames.
+        /// Returns false if the server refused, for example because the user already has the maximum number of active nicknames
+        /// and has played ranked matches with them.
         /// </summary>
         public async Task<bool> ActivatePlayerAsync(string username)
         {
@@ -245,9 +285,17 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
             if (!await GetAccountsAsync())
                 return false;
 
-            return Accounts.Any(player => player.Active && player.Username == username)
-                || await SendRequestAsync(HttpMethod.Post, API_PLAYER_STATUS, GetForm(username)) != null;
+            if (Accounts.Any(player => player.Active && player.Username == username) || await TogglePlayerAsync(username))
+                return true;
+
+            // Make room for the nickname. The server doesn't deactivate one that has played ranked matches this month.
+            string? activeNickname = Accounts.FirstOrDefault(player => player.Active)?.Username;
+
+            return activeNickname != null && await TogglePlayerAsync(activeNickname) && await TogglePlayerAsync(username);
         }
+
+        private async Task<bool> TogglePlayerAsync(string username)
+            => await SendRequestAsync(HttpMethod.Post, API_PLAYER_STATUS, GetForm(username)) != null;
 
         /// <summary>Gets all nicknames of the account on the ladder, active ones first.</summary>
         public async Task<bool> GetAccountsAsync()
@@ -279,9 +327,12 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
             return form;
         }
 
+        /// <summary>Gets the address of an API endpoint, or of a page of the website if the endpoint starts with a slash.</summary>
+        private static Uri GetUri(string endpoint) => new Uri(new Uri(ClientConfiguration.Instance.CnCNetApiUrl.TrimEnd('/') + '/'), endpoint);
+
         private static HttpRequestMessage CreateRequest(HttpMethod method, string endpoint, string? token)
         {
-            var request = new HttpRequestMessage(method, ClientConfiguration.Instance.CnCNetApiUrl.TrimEnd('/') + '/' + endpoint);
+            var request = new HttpRequestMessage(method, GetUri(endpoint));
 
             // Without this the server answers an expired login with a redirect to its web login page
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
@@ -320,11 +371,11 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
         }
 
         /// <summary>
-        /// Sends a request to the API and returns the response body. If the server no longer accepts the login, this also logs out.
+        /// Sends a request to the API or the website and returns the response body. If the server no longer accepts the login, this also logs out.
         /// Returns null if the request failed. <see cref="ErrorMessage"/> then says why.
         /// </summary>
         private async Task<string?> SendRequestAsync(HttpMethod method, string endpoint,
-            Dictionary<string, string>? form = null, bool authenticated = true)
+            Dictionary<string, string>? form = null, bool authenticated = true, HttpClient? client = null)
         {
             try
             {
@@ -333,7 +384,7 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
                 if (form != null)
                     request.Content = new FormUrlEncodedContent(form);
 
-                using HttpResponseMessage response = await httpClient.SendAsync(request);
+                using HttpResponseMessage response = await (client ?? httpClient).SendAsync(request);
                 string body = await response.Content.ReadAsStringAsync();
 
                 if (response.IsSuccessStatusCode)

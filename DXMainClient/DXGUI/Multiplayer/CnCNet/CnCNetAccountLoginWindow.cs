@@ -1,14 +1,18 @@
-﻿using ClientCore.Extensions;
+﻿#nullable enable
+
+using System;
+
+using ClientCore.Extensions;
+
 using ClientGUI;
+
 using DTAClient.Domain.Multiplayer.CnCNet;
+
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Input;
+
 using Rampastring.XNAUI;
 using Rampastring.XNAUI.XNAControls;
-using System;
-using System.Diagnostics;
-
-#nullable enable
 
 namespace DTAClient.DXGUI.Multiplayer.CnCNet
 {
@@ -16,12 +20,14 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
     {
         public event EventHandler? Cancel;
         public event EventHandler? LoginSuccess;
+        public event EventHandler? Register;
 
         private XNATextBox tbPlayerEmail = null!;
         private XNAPasswordBox tbPlayerPassword = null!;
         private XNAClientCheckBox chkStayLoggedIn = null!;
         private XNAClientButton btnLogin = null!;
         private XNAClientButton btnCancel = null!;
+        private XNAClientButton btnRegister = null!;
 
         public override void Initialize()
         {
@@ -48,8 +54,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             AddLabel("lblPlayerPassword", "Password:".L10N("Client:CnCNet:PasswordLabel"), 85, MARGIN);
             btnLogin = AddButton("btnLogin", "Login".L10N("Client:CnCNet:LoginButton"), MARGIN, LogIn);
             btnCancel = AddButton("btnCancel", "Cancel".L10N("Client:Main:ButtonCancel"), Width - 104, () => Close(Cancel));
-            AddButton("btnRegister", "Register".L10N("Client:CnCNet:RegisterButton"), (Width - BUTTON_WIDTH) / 2,
-                () => Process.Start(new ProcessStartInfo { FileName = CnCNetAPI.API_REGISTER_URL, UseShellExecute = true }));
+            btnRegister = AddButton("btnRegister", "Register".L10N("Client:CnCNet:RegisterButton"), (Width - BUTTON_WIDTH) / 2, () => Close(Register));
             lblError = AddLabel("lblError", string.Empty, 138, MARGIN);
             lblError.TextColor = Color.Red;
 
@@ -82,13 +87,13 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
 
             // Prevents re-entrant clicks
             btnLogin.Enabled = false;
-            btnCancel.AllowClick = false;
+            btnCancel.AllowClick = btnRegister.AllowClick = false;
             lblError.Text = string.Empty;
 
             SendRequest(() => CnCNetAPI.Instance.LoginAsync(email, password, stayLoggedIn), success =>
             {
                 btnLogin.Enabled = true;
-                btnCancel.AllowClick = true;
+                btnCancel.AllowClick = btnRegister.AllowClick = true;
 
                 if (!success)
                 {
