@@ -171,6 +171,11 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
         protected override bool SupportsAutoLaunch => true;
 
+        protected override bool IsLaunchPending
+            => base.IsLaunchPending || (_negotiator.LaunchConnectivityCheckInProgress && !_negotiator.LaunchConnectivityCheckCancelled);
+
+        protected override bool CanTakePartInMatch => base.CanTakePartInMatch && !IsTunnelInvalid;
+
         protected override bool IsLaunchPreparationInProgress
         {
             get
@@ -226,6 +231,13 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         /// cannot resolve, which prevents this client from readying up / launching.
         /// </summary>
         private bool tunnelErrorMode;
+
+        /// <summary>
+        /// True if this client cannot resolve the tunnel server that the game would use.
+        /// V3 dynamic mode does not use the tunnel server that the host has selected.
+        /// </summary>
+        private bool IsTunnelInvalid => tunnelErrorMode && _tunnelMode != TunnelMode.V3Dynamic;
+
         private bool _allNegotiationsCompleteMessageShown;
         private TunnelNegotiationStatusPanel _negotiationStatusPanel;
 
@@ -713,8 +725,10 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
             if (e.Mode != TunnelMode.V3Dynamic && e.Tunnel != null)
             {
+                // This is sent before the player options that follow below, because
+                // players who don't know the tunnel server have to stop the launch in time.
                 channel.SendCTCPMessage($"{TunnelNegotiationCommands.ChangeTunnelServer} {e.Tunnel.Address}:{e.Tunnel.Port}",
-                    QueuedMessageType.SYSTEM_MESSAGE, 10);
+                    QueuedMessageType.SYSTEM_MESSAGE, 11);
                 AddNotice(string.Format("Changed the tunnel server to: {0}".L10N("Client:Main:YouChangedTunnel"), e.Tunnel.Name));
                 HandleTunnelServerChange(e.Tunnel);
             }
@@ -816,7 +830,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 else if (Locked && Players.Count >= oldPlayerLimit && Players.Count < playerLimit && !ProgramConstants.IsInGame)
                 {
                     // Unlocking the room would also cancel the countdown, but it would turn auto-launch off.
-                    CancelLaunchCountdown(LaunchCancelReason.LobbyChanged);
+                    CancelPendingLaunch(LaunchCancelReason.LobbyChanged);
                     UnlockGame(true);
                 }
 
@@ -982,18 +996,16 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         {
             if (IsHost)
             {
-                CancelLaunchCountdown(LaunchCancelReason.PlayerLeft);
+                CancelPendingLaunch(LaunchCancelReason.PlayerLeft);
                 closed = true;
                 BroadcastGame();
             }
-            else if (IsLaunchCountdownActive)
-            {
-                // The message about leaving goes through the send queue and could be too late to stop the launch.
-                channel.SendCTCPMessage("R 0", QueuedMessageType.INSTANT_MESSAGE, 0);
-            }
+
+            // In the send queue, the message about leaving could be too late to stop the launch.
+            bool skipSendQueue = IsLaunchCountdownActive;
 
             Clear();
-            channel?.Leave();
+            channel?.Leave(skipSendQueue);
         }
 
         private void ConnectionManager_Disconnected(object sender, EventArgs e) => HandleConnectionLoss();
@@ -1091,10 +1103,14 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 _negotiator.RemovePlayer(e.UserName);
                 _linkFailures.Remove(e.UserName);
                 Players.RemoveAt(index);
-                CancelLaunchCountdown(LaunchCancelReason.PlayerLeft);
-                CopyPlayerDataToUI();
-                UpdateDiscordPresence();
+                CancelPendingLaunch(LaunchCancelReason.PlayerLeft);
                 ClearReadyStatuses();
+                CopyPlayerDataToUI();
+
+                if (IsHost)
+                    BroadcastPlayerOptions();
+
+                UpdateDiscordPresence();
                 CheckAutoStartGame();
             }
         }
@@ -1179,7 +1195,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             _linkFailures.Remove(playerName);
 
             Players.Remove(pInfo);
-            CancelLaunchCountdown(LaunchCancelReason.PlayerLeft);
+            CancelPendingLaunch(LaunchCancelReason.PlayerLeft);
             CopyPlayerDataToUI();
 
             if (IsHost)
@@ -1359,7 +1375,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         /// </summary>
         private void FinishV3DynamicLaunch()
         {
-            // The lobby can change while the connectivity check runs.
+            // Not every change of the lobby during the connectivity check cancels the launch.
             if (!RevalidateGameLaunch())
                 return;
 
@@ -1376,20 +1392,18 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         /// </summary>
         private void AbortV3DynamicLaunch()
         {
-            // The host can also have left the lobby or be alone in it by now.
+            // The lobby can also have been closed by a connection loss.
             if (IsHost && Players.Count > 1)
-            {
-                // The check has not notified the host if it ended because of a different tunnel mode.
-                if (_tunnelMode != TunnelMode.V3Dynamic)
-                {
-                    CancelLaunch(LaunchCancelReason.LobbyChanged, retryAutoLaunch: true);
-                    return;
-                }
-
                 BroadcastLaunchCancellation(LaunchCancelReason.LaunchFailed);
-            }
 
             OnLaunchPreparationAborted();
+        }
+
+        protected override void CancelLaunch(LaunchCancelReason reason, bool retryAutoLaunch = false)
+        {
+            _negotiator.CancelLaunchConnectivityCheck();
+
+            base.CancelLaunch(reason, retryAutoLaunch);
         }
 
         // The countdown messages skip the send queue, because its delay between messages
@@ -1549,10 +1563,20 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             };
 
             int intValue = BinaryPrimitives.ReadInt32LittleEndian(value);
+            string message = string.Format("OR {0}", intValue);
 
-            channel.SendCTCPMessage(
-                string.Format("OR {0}", intValue),
-                QueuedMessageType.GAME_SETTINGS_MESSAGE, 6);
+            PlayerInfo localPlayer = FindLocalPlayer();
+
+            // The host cancels the launch because of these changes, but not because of a new color.
+            bool cancelsLaunch = localPlayer != null &&
+                (side != localPlayer.SideId || start != localPlayer.StartingLocation || team != localPlayer.TeamId);
+
+            // The host ignores the request after the launch, so it has to skip the send queue during the countdown.
+            if (IsLaunchCountdownActive && cancelsLaunch)
+                channel.SendCTCPMessage(message, QueuedMessageType.INSTANT_MESSAGE, 0);
+
+            // This replaces any older request that is still waiting in the send queue.
+            channel.SendCTCPMessage(message, QueuedMessageType.GAME_SETTINGS_MESSAGE, 6);
         }
 
         protected override void RequestReadyStatus()
@@ -1560,9 +1584,15 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             if (Map == null || GameMode == null)
             {
                 MapMissingNotification();
+                WithdrawReadyStatus();
 
-                if (chkAutoReady.Checked || IsLaunchCountdownActive)
-                    SendReadyStatus(0);
+                return;
+            }
+
+            if (IsTunnelInvalid)
+            {
+                InvalidTunnelNotification();
+                WithdrawReadyStatus();
 
                 return;
             }
@@ -1583,6 +1613,8 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
             SendReadyStatus(readyState);
         }
+
+        protected override void WithdrawReadyStatus() => SendReadyStatus(0);
 
         private void SendReadyStatus(int readyState)
         {
@@ -1694,8 +1726,20 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             pInfo.Ready = readyStatus > 0;
             pInfo.AutoReady = readyStatus > 1;
 
-            if (!pInfo.Ready)
-                CancelLaunchCountdown(LaunchCancelReason.PlayerNotReady);
+            if (!pInfo.Ready && IsLaunchPending)
+            {
+                // Spectators still count as ready, so auto-launch would start the same countdown again
+                // and the player list doesn't show the host who has stopped the launch.
+                bool countsAsReady = IsPlayerReady(pInfo);
+
+                CancelLaunch(LaunchCancelReason.PlayerNotReady, retryAutoLaunch: !countsAsReady);
+
+                if (countsAsReady)
+                {
+                    AddNotice(string.Format("The spectator {0} stopped the launch. They may not have the selected map or tunnel server.".L10N("Client:Main:SpectatorStoppedLaunch"),
+                        pInfo.Name), Color.Yellow);
+                }
+            }
 
             CopyPlayerDataToUI();
             BroadcastPlayerOptions();
@@ -1879,9 +1923,6 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
                     pInfo.Ready = readyStatus > 0;
                     pInfo.AutoReady = readyStatus > 1;
-
-                    if (pInfo.Name == ProgramConstants.PLAYERNAME)
-                        btnLaunchGame.Text = pInfo.Ready ? BTN_LAUNCH_NOT_READY : BTN_LAUNCH_READY;
 
                     if (savedPings.TryGetValue(pInfo.Name, out PingValue savedPing))
                         pInfo.Ping = savedPing;
@@ -2151,7 +2192,13 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             sb.Append((int)_tunnelMode);
             sb.Append(ddDifficulty?.SelectedIndex ?? -1);
 
-            channel.SendCTCPMessage(sb.ToString(), QueuedMessageType.GAME_SETTINGS_MESSAGE, 11);
+            // Players clear their ready statuses when they receive this, so it has to be sent
+            // before any player options that are already waiting in the send queue.
+            channel.SendCTCPMessage(sb.ToString(), QueuedMessageType.GAME_SETTINGS_MESSAGE, 12);
+
+            // The change cleared the ready statuses, and players do not notice that for all options by themselves.
+            if (Players.Count > 1)
+                BroadcastPlayerOptions();
         }
 
         /// <summary>
@@ -2380,6 +2427,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
             if (newUseDynamic)
             {
+                // The tunnel server of the host is not used in this mode.
+                LeaveTunnelErrorMode();
+
                 foreach (PlayerInfo pInfo in Players)
                 {
                     pInfo.Ping = PingValue.Unknown;
@@ -2390,6 +2440,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             else
             {
                 _negotiationStatusPanel.Disable();
+
+                // The message about the tunnel server can arrive before the one about the tunnel mode.
+                HandleInvalidTunnel();
             }
         }
 
@@ -2491,6 +2544,8 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             if (sender != hostName)
                 return;
 
+            StopLaunchCountdown();
+
             if (ProgramConstants.IsInGame)
             {
                 Logger.Log("NonHostLaunchGameV2: Ignoring game start while still in a running game.");
@@ -2560,7 +2615,12 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 PlayerInfo pInfo = Players.Find(p => p.Name == pName);
 
                 if (pInfo == null)
+                {
+                    Logger.Log($"NonHostLaunchGameV2: Could not find player {pName} from the start message.");
+                    NotifyStartFailed();
+
                     return;
+                }
 
                 pInfo.Port = port;
                 recentPlayers.Add(pName);
@@ -2577,6 +2637,8 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         {
             if (sender != hostName)
                 return;
+
+            StopLaunchCountdown();
 
             if (ProgramConstants.IsInGame)
             {
@@ -2973,18 +3035,50 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             if (tunnel == null)
             {
                 tunnelErrorMode = true;
-                AddNotice(("The game host has selected an invalid tunnel server! " +
-                    "The game host needs to change the server or you will be unable " +
-                    "to participate in the match.").L10N("Client:Main:HostInvalidTunnel"),
-                    Color.Yellow);
-                UpdateLaunchGameButtonStatus();
+                HandleInvalidTunnel();
+
                 return;
             }
 
-            tunnelErrorMode = false;
             AddNotice(string.Format("The game host has changed the tunnel server to: {0}".L10N("Client:Main:HostChangeTunnel"), tunnel.Name));
             HandleTunnelServerChange(tunnel);
+            LeaveTunnelErrorMode();
+        }
+
+        /// <summary>
+        /// Keeps the local player from being ready if the host has selected an invalid tunnel server.
+        /// </summary>
+        private void HandleInvalidTunnel()
+        {
+            if (!IsTunnelInvalid)
+                return;
+
+            InvalidTunnelNotification();
             UpdateLaunchGameButtonStatus();
+
+            // Players with Auto Accept are still ready for the host.
+            WithdrawReadyStatus();
+        }
+
+        private void InvalidTunnelNotification() =>
+            AddNotice(("The game host has selected an invalid tunnel server! " +
+                "The game host needs to change the server or you will be unable " +
+                "to participate in the match.").L10N("Client:Main:HostInvalidTunnel"),
+                Color.Yellow);
+
+        /// <summary>
+        /// Lets the local player become ready again after the host had selected an invalid tunnel server.
+        /// </summary>
+        private void LeaveTunnelErrorMode()
+        {
+            if (!tunnelErrorMode)
+                return;
+
+            tunnelErrorMode = false;
+            UpdateLaunchGameButtonStatus();
+
+            if (chkAutoReady.Checked)
+                RequestReadyStatus();
         }
 
         private void AutoSelectBestTunnel()
@@ -3002,7 +3096,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             {
                 AddNotice(string.Format("Auto-selected tunnel: {0} (Ping: {1}ms)".L10N("Client:Main:AutoSelectedTunnel"), bestTunnel.Name, bestTunnel.Ping.Milliseconds));
                 channel.SendCTCPMessage($"{TunnelNegotiationCommands.ChangeTunnelServer} {bestTunnel.Address}:{bestTunnel.Port}",
-                    QueuedMessageType.SYSTEM_MESSAGE, 10);
+                    QueuedMessageType.SYSTEM_MESSAGE, 11);
                 HandleTunnelServerChange(bestTunnel);
             }
         }
@@ -3039,7 +3133,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
         protected override bool UpdateLaunchGameButtonStatus()
         {
-            btnLaunchGame.Enabled = base.UpdateLaunchGameButtonStatus() && !tunnelErrorMode;
+            btnLaunchGame.Enabled = base.UpdateLaunchGameButtonStatus() && !IsTunnelInvalid;
             return btnLaunchGame.Enabled;
         }
 

@@ -384,11 +384,20 @@ namespace DTAClient.Online
             connection.QueueMessage(QueuedMessageType.SYSTEM_MESSAGE, 9, "WHO " + ChannelName);
         }
 
-        public void Leave()
+        /// <summary>
+        /// Leaves the channel.
+        /// </summary>
+        /// <param name="skipSendQueue">If set, the other users of the channel are told about it
+        /// before any message that is still waiting in the send queue.</param>
+        public void Leave(bool skipSendQueue = false)
         {
-            // Wait a random amount of time before joining to prevent join/part floods
-            if (Persistent)
+            if (skipSendQueue)
             {
+                connection.QueueMessage(QueuedMessageType.INSTANT_MESSAGE, 0, "PART " + ChannelName);
+            }
+            else if (Persistent)
+            {
+                // Wait a random amount of time before joining to prevent join/part floods
                 int rn = connection.Rng.Next(1, 10000);
                 connection.QueueMessage(QueuedMessageType.SYSTEM_MESSAGE, 9, rn, "PART " + ChannelName);
             }
@@ -396,6 +405,7 @@ namespace DTAClient.Online
             {
                 connection.QueueMessage(QueuedMessageType.SYSTEM_MESSAGE, 9, "PART " + ChannelName);
             }
+
             ClearUsers();
         }
 
