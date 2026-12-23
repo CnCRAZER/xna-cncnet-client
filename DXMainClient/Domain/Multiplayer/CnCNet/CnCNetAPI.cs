@@ -11,6 +11,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 
 #nullable enable
@@ -20,6 +21,7 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
     public class CnCNetAPI
     {
         public event EventHandler? AccountUpdated;
+
         // Registration URL is separate (web)
         public const string API_REGISTER_URL = "https://ladder.cncnet.org/auth/register";
 
@@ -27,35 +29,19 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
         public const int MIN_NICKNAME_LENGTH = 3;
         public const int MAX_NICKNAME_LENGTH = 11;
 
+        // Endpoints of the official API /api/v1/. All but the login need a Bearer <JWT>.
         private const string API_AUTH_LOGIN = "auth/login";
-        // Official API: GET /api/v1/auth/refresh (auth: Bearer <JWT>)
-        private const string API_AUTH_REFRESH = "auth/refresh";
-        // Official API: POST /api/v1/player/usernames (auth: Bearer <JWT>)
-        private const string API_PLAYER_USERNAMES = "player/usernames";
-        // Official API: POST /api/v1/player/create (auth: Bearer <JWT>)
-        private const string API_PLAYER_CREATE = "player/create";
-        // Official API: POST /api/v1/player/status (auth: Bearer <JWT>)
-        private const string API_PLAYER_STATUS = "player/status";
+        private const string API_AUTH_REFRESH = "auth/refresh"; // GET
+        private const string API_PLAYER_USERNAMES = "player/usernames"; // POST
+        private const string API_PLAYER_CREATE = "player/create"; // POST
+        private const string API_PLAYER_STATUS = "player/status"; // POST
 
-        private static string ApiBaseUrl
-        {
-            get
-            {
-                string url = ClientConfiguration.Instance.CnCNetApiUrl;
-                if (!url.EndsWith("/"))
-                    url += "/";
-                return url;
-            }
-        }
+        public static CnCNetAPI Instance { get; } = new CnCNetAPI();
 
-        public string? Nickname { get; set; }
         public string? AuthToken { get; private set; }
         public bool IsAuthed { get; private set; }
-
         public List<AuthPlayer> Accounts { get; private set; } = new List<AuthPlayer>();
         public string? ErrorMessage { get; private set; }
-
-        private const int REQUEST_TIMEOUT = 10000; // In milliseconds
 
         // The server's logins last 24 hours
         private static readonly TimeSpan TokenRenewalAge = TimeSpan.FromHours(12);
@@ -67,60 +53,46 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
         private const string tokenPath = "SOFTWARE\\CnCNet\\XNAClient";
         private static string TokenFilePath => SafePath.CombineFilePath(ProgramConstants.ClientUserFilesPath, "access.token");
 
-        private static readonly HttpClient httpClient = new HttpClient
-        {
-            Timeout = TimeSpan.FromMilliseconds(REQUEST_TIMEOUT)
-        };
+        private static readonly HttpClient httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
 
-        public CnCNetAPI() { }
-
-        private static CnCNetAPI? _instance;
-        public static CnCNetAPI Instance
-        {
-            get
-            {
-                if (_instance == null)
-                {
-                    _instance = new CnCNetAPI();
-                }
-                return _instance;
-            }
-        }
-
-        /// <summary>
-        /// Whether there is a saved login that <see cref="InitializeAccountAsync"/> can try to restore.
-        /// </summary>
+        /// <summary>Whether there is a saved login that <see cref="RestoreLogin"/> can try to restore.</summary>
         public bool HasSavedLogin => !string.IsNullOrEmpty(ReadAuthToken());
 
         /// <summary>
-        /// Restores and renews the saved login, if there is one, and retrieves the latest account data.
-        /// This method is safe to call from a background thread, but not while another call is running.
+        /// Restores and renews the saved login in the background, if there is one, and retrieves the latest account data.
+        /// Don't call this again while it's running.
         /// </summary>
-        public async Task InitializeAccountAsync()
+        /// <param name="onFinished">Called in the background when this is done, whether or not the server accepted the login.</param>
+        public void RestoreLogin(Action onFinished) => Task.Run(async () =>
         {
-            SetAuthToken(ReadAuthToken());
-            if (string.IsNullOrEmpty(AuthToken))
-                return;
+            try
+            {
+                SetAuthToken(ReadAuthToken());
 
-            // The server only renews a login that hasn't expired yet, and it stops accepting the old token right away
-            AuthTokenResponse? renewedToken = await RequestAsync<AuthTokenResponse>(HttpMethod.Get, API_AUTH_REFRESH);
-            if (string.IsNullOrEmpty(renewedToken?.Token))
-                return;
+                // The server only renews a login that hasn't expired yet, and it stops accepting the old token right away
+                AuthTokenResponse? renewedToken = string.IsNullOrEmpty(AuthToken) ? null
+                    : await RequestAsync<AuthTokenResponse>(HttpMethod.Get, API_AUTH_REFRESH);
 
-            SetAuthToken(renewedToken.Token);
-            WriteAuthToken(renewedToken.Token);
+                if (!string.IsNullOrEmpty(renewedToken?.Token))
+                {
+                    SetAuthToken(renewedToken!.Token);
+                    WriteAuthToken(renewedToken.Token!);
+                    IsAuthed = await GetAccountsAsync();
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.Log("CnCNet API initialization failed: " + ex.Message);
+            }
 
-            IsAuthed = await GetAccountsAsync();
-        }
+            onFinished();
+        });
 
         /// <summary>
-        /// Gets the token of the current login for a request in the background. Renews the login first
-        /// if it would end soon, so that a client that stays open doesn't lose it.
-        /// </summary>
-        /// <returns>The token, or null if the user isn't logged in.</returns>
-        /// <remarks>
+        /// Gets the token of the current login for a request in the background, or null if the user isn't logged in.
+        /// Renews the login first if it would end soon, so that a client that stays open doesn't lose it.
         /// Unlike other requests, a failed renewal doesn't log out. The old login may still work.
-        /// </remarks>
+        /// </summary>
         public async Task<string?> GetFreshTokenAsync()
         {
             string? oldToken;
@@ -154,10 +126,7 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
         {
             try
             {
-                using var request = new HttpRequestMessage(HttpMethod.Get, ApiBaseUrl + API_AUTH_REFRESH);
-                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-
+                using HttpRequestMessage request = CreateRequest(HttpMethod.Get, API_AUTH_REFRESH, token);
                 using HttpResponseMessage response = await httpClient.SendAsync(request);
 
                 if (response.IsSuccessStatusCode)
@@ -182,18 +151,12 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
             }
         }
 
-        /// <summary>
-        /// Used to login and get Auth Token.
-        /// </summary>
+        /// <summary>Used to login and get Auth Token.</summary>
         public async Task<bool> LoginAsync(string email, string password, bool stayLoggedIn)
         {
-            var form = new Dictionary<string, string>
-            {
-                ["email"] = email,
-                ["password"] = password
-            };
-
+            var form = new Dictionary<string, string> { ["email"] = email, ["password"] = password };
             AuthTokenResponse? authToken = await RequestAsync<AuthTokenResponse>(HttpMethod.Post, API_AUTH_LOGIN, form, authenticated: false);
+
             if (authToken == null)
                 return false;
 
@@ -205,10 +168,7 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
             IsAuthed = true;
 
             // Without a saved token the login lasts until the client closes
-            if (stayLoggedIn)
-                WriteAuthToken(AuthToken ?? string.Empty);
-            else
-                ClearAuthToken();
+            WriteAuthToken(stayLoggedIn ? AuthToken : null);
 
             return true;
         }
@@ -217,7 +177,7 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
         {
             lock (tokenLocker)
             {
-                ClearAuthToken();
+                WriteAuthToken(null);
                 SetAuthToken(string.Empty);
             }
 
@@ -225,90 +185,45 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
             Accounts.Clear();
         }
 
-        private string ReadAuthToken()
+        private static string ReadAuthToken()
         {
             try
             {
-#if NETFRAMEWORK
-                RegistryKey key = Registry.CurrentUser.OpenSubKey(tokenPath);
-                if (key != null)
+                if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
                 {
-                    string token = key.GetValue("accessToken", "").ToString();
-                    key.Close();
-                    return token;
+                    using RegistryKey? key = Registry.CurrentUser.OpenSubKey(tokenPath);
+                    return key?.GetValue("accessToken")?.ToString() ?? string.Empty;
                 }
-                return string.Empty;
-#else
-                if (OperatingSystem.IsWindows())
-                {
-                    RegistryKey? key = Registry.CurrentUser.OpenSubKey(tokenPath);
-                    if (key != null)
-                    {
-                        string token = key.GetValue("accessToken", "")?.ToString() ?? string.Empty;
-                        key.Close();
-                        return token;
-                    }
 
-                    return string.Empty;
-                }
                 // Non-Windows: read from file under Client user files
-                var fi = SafePath.GetFile(TokenFilePath);
-                if (fi.Exists)
-                    return File.ReadAllText(fi.FullName).Trim();
+                return File.Exists(TokenFilePath) ? File.ReadAllText(TokenFilePath).Trim() : string.Empty;
+            }
+            catch
+            {
                 return string.Empty;
-#endif
             }
-            catch { return string.Empty; }
         }
 
-        private void WriteAuthToken(string token)
+        private static void WriteAuthToken(string? token)
         {
             try
             {
-#if NETFRAMEWORK
-                RegistryKey key = Registry.CurrentUser.CreateSubKey(tokenPath);
-                key.SetValue("accessToken", token ?? string.Empty);
-                key.Close();
-#else
-                if (OperatingSystem.IsWindows())
+                if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
                 {
-                    RegistryKey key = Registry.CurrentUser.CreateSubKey(tokenPath);
+                    using RegistryKey key = Registry.CurrentUser.CreateSubKey(tokenPath);
                     key.SetValue("accessToken", token ?? string.Empty);
-                    key.Close();
+                    return;
                 }
-                else
-                {
-                    // Ensure directory exists
-                    DirectoryInfo dir = SafePath.GetDirectory(ProgramConstants.ClientUserFilesPath);
-                    if (!dir.Exists) dir.Create();
-                    File.WriteAllText(TokenFilePath, token ?? string.Empty);
-                }
-#endif
-            }
-            catch { }
-        }
 
-        private void ClearAuthToken()
-        {
-            try
-            {
-#if NETFRAMEWORK
-                RegistryKey key = Registry.CurrentUser.CreateSubKey(tokenPath);
-                key.SetValue("accessToken", "");
-                key.Close();
-#else
-                if (OperatingSystem.IsWindows())
+                if (token == null)
                 {
-                    RegistryKey key = Registry.CurrentUser.CreateSubKey(tokenPath);
-                    key.SetValue("accessToken", "");
-                    key.Close();
+                    File.Delete(TokenFilePath);
+                    return;
                 }
-                else
-                {
-                    var fi = SafePath.GetFile(TokenFilePath);
-                    if (fi.Exists) fi.Delete();
-                }
-#endif
+
+                // Ensure directory exists
+                Directory.CreateDirectory(ProgramConstants.ClientUserFilesPath);
+                File.WriteAllText(TokenFilePath, token);
             }
             catch { }
         }
@@ -318,41 +233,26 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
         /// Uses the ladder abbreviation from ClientConfiguration (defaults to "custom").
         /// </summary>
         public async Task<bool> CreatePlayerAsync(string username)
-        {
-            if (await SendRequestAsync(HttpMethod.Post, API_PLAYER_CREATE, GetPlayerForm(username)) == null)
-                return false;
-
-            return await GetAccountsAsync();
-        }
+            => await SendRequestAsync(HttpMethod.Post, API_PLAYER_CREATE, GetForm(username)) != null && await GetAccountsAsync();
 
         /// <summary>
         /// Makes sure the nickname is active on the ladder this month. Nicknames start every month inactive.
+        /// Returns false if the server refused, for example because the user already has the maximum number of active nicknames.
         /// </summary>
-        /// <returns>False if the server refused, for example because the user already has the maximum number of active nicknames.</returns>
         public async Task<bool> ActivatePlayerAsync(string username)
         {
-            // The status endpoint is a toggle that deactivates an active nickname,
-            // so check the current status right before using it.
+            // The status endpoint is a toggle that deactivates an active nickname, so check the current status right before using it.
             if (!await GetAccountsAsync())
                 return false;
 
-            if (Accounts.Any(player => player.Active && player.Username == username))
-                return true;
-
-            return await SendRequestAsync(HttpMethod.Post, API_PLAYER_STATUS, GetPlayerForm(username)) != null;
+            return Accounts.Any(player => player.Active && player.Username == username)
+                || await SendRequestAsync(HttpMethod.Post, API_PLAYER_STATUS, GetForm(username)) != null;
         }
 
-        /// <summary>
-        /// Gets all nicknames of the account on the ladder, active ones first.
-        /// </summary>
+        /// <summary>Gets all nicknames of the account on the ladder, active ones first.</summary>
         public async Task<bool> GetAccountsAsync()
         {
-            var form = new Dictionary<string, string>
-            {
-                ["ladderAbbrev"] = ClientConfiguration.Instance.CnCNetLadderAbbrev
-            };
-
-            List<AuthPlayer>? players = await RequestAsync<List<AuthPlayer>>(HttpMethod.Post, API_PLAYER_USERNAMES, form);
+            List<AuthPlayer>? players = await RequestAsync<List<AuthPlayer>>(HttpMethod.Post, API_PLAYER_USERNAMES, GetForm());
             if (players == null)
                 return false;
 
@@ -369,16 +269,32 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
             return true;
         }
 
-        private static Dictionary<string, string> GetPlayerForm(string username) => new Dictionary<string, string>
+        private static Dictionary<string, string> GetForm(string? username = null)
         {
-            ["username"] = username,
-            ["ladderAbbrev"] = ClientConfiguration.Instance.CnCNetLadderAbbrev
-        };
+            var form = new Dictionary<string, string> { ["ladderAbbrev"] = ClientConfiguration.Instance.CnCNetLadderAbbrev };
+
+            if (username != null)
+                form.Add("username", username);
+
+            return form;
+        }
+
+        private static HttpRequestMessage CreateRequest(HttpMethod method, string endpoint, string? token)
+        {
+            var request = new HttpRequestMessage(method, ClientConfiguration.Instance.CnCNetApiUrl.TrimEnd('/') + '/' + endpoint);
+
+            // Without this the server answers an expired login with a redirect to its web login page
+            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+
+            if (token != null)
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+            return request;
+        }
 
         /// <summary>
-        /// Sends a request to the API and parses the JSON response.
+        /// Sends a request to the API and parses the JSON response. Returns null if that failed. <see cref="ErrorMessage"/> then says why.
         /// </summary>
-        /// <returns>The parsed response, or null if the request failed. <see cref="ErrorMessage"/> then says why.</returns>
         private async Task<T?> RequestAsync<T>(HttpMethod method, string endpoint,
             Dictionary<string, string>? form = null, bool authenticated = true) where T : class
         {
@@ -404,21 +320,15 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
         }
 
         /// <summary>
-        /// Sends a request to the API. If the server no longer accepts the login, this also logs out.
+        /// Sends a request to the API and returns the response body. If the server no longer accepts the login, this also logs out.
+        /// Returns null if the request failed. <see cref="ErrorMessage"/> then says why.
         /// </summary>
-        /// <returns>The response body, or null if the request failed. <see cref="ErrorMessage"/> then says why.</returns>
         private async Task<string?> SendRequestAsync(HttpMethod method, string endpoint,
             Dictionary<string, string>? form = null, bool authenticated = true)
         {
             try
             {
-                using var request = new HttpRequestMessage(method, ApiBaseUrl + endpoint);
-
-                // Without this the server answers an expired login with a redirect to its web login page
-                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-
-                if (authenticated)
-                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", AuthToken);
+                using HttpRequestMessage request = CreateRequest(method, endpoint, authenticated ? AuthToken : null);
 
                 if (form != null)
                     request.Content = new FormUrlEncodedContent(form);
@@ -462,9 +372,7 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
             _ => GetServerMessage(body) ?? string.Format("An error occurred, status code: {0}".L10N("Client:CnCNet:ApiErrorStatusCode"), (int)statusCode)
         };
 
-        /// <summary>
-        /// Gets the text the server wants to show to the user from an error response.
-        /// </summary>
+        /// <summary>Gets the text the server wants to show to the user from an error response.</summary>
         private static string? GetServerMessage(string body)
         {
             try

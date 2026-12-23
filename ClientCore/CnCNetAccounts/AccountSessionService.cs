@@ -9,16 +9,18 @@ namespace ClientCore.CnCNetAccounts;
 
 /// <summary>
 /// Knows which players in the lobby are logged in to a CnCNet account, and tells the server about the local player.
+/// Call the public members from the UI thread only. Requests run in the background, and their results are applied on the UI thread.
 /// </summary>
-/// <remarks>
-/// Call the public members from the UI thread only. Requests run in the background, and their results
-/// are applied on the UI thread.
-/// </remarks>
-public sealed class AccountSessionService
+/// <param name="source">The server to ask.</param>
+/// <param name="runOnUiThread">Runs an action on the UI thread.</param>
+public sealed class AccountSessionService(HttpAccountSessionSource source, Action<Action> runOnUiThread)
 {
+    private const int MAX_FOLLOWED_NICKNAME_CHANGES = 3;
+    private const double MAX_RANDOM_DELAY_SECONDS = 10.0;
+
     /// <summary>
-    /// How long a list stays usable when the server can't be reached. The server drops connections
-    /// that don't check in for this long, so an older list could show players that left long ago.
+    /// How long a list stays usable when the server can't be reached. The server drops connections that don't check in for this long,
+    /// so an older list could show players that left long ago.
     /// </summary>
     private static readonly TimeSpan ListLifetime = TimeSpan.FromMinutes(12);
 
@@ -27,17 +29,9 @@ public sealed class AccountSessionService
     private static readonly TimeSpan DefaultCheckInLifetime = TimeSpan.FromMinutes(12);
     private static readonly TimeSpan MinInterval = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan MaxInterval = TimeSpan.FromMinutes(10);
-    private static readonly TimeSpan FirstRetryDelay = TimeSpan.FromMinutes(1);
-    private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan EarlyRefreshDelay = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan MinEarlyRefreshInterval = TimeSpan.FromSeconds(30);
 
-    private const int MAX_FOLLOWED_NICKNAME_CHANGES = 3;
-
-    private const double MAX_RANDOM_DELAY_SECONDS = 10.0;
-
-    private readonly IAccountSessionSource source;
-    private readonly Action<Action> runOnUiThread;
     private readonly Random random = new Random();
 
     // The new connection details of logged-in players who changed their nickname, with the ones they had before
@@ -47,37 +41,25 @@ public sealed class AccountSessionService
     private CancellationTokenSource? checkInCancellation;
 
     private volatile TaskCompletionSource<bool> earlyRefreshRequest = CreateEarlyRefreshRequest();
+    private DateTime earlyRefreshAt;
 
     private AccountSessionList list = AccountSessionList.Empty;
     private DateTime listReceivedAt;
-    private DateTime earlyRefreshAt;
 
     private LobbyIdentity? localPlayer;
     private string? localAccount;
     private DateTime localSessionExpiresAt;
 
-    /// <param name="source">The server to ask.</param>
-    /// <param name="runOnUiThread">Runs an action on the UI thread.</param>
-    public AccountSessionService(IAccountSessionSource source, Action<Action> runOnUiThread)
-    {
-        this.source = source;
-        this.runOnUiThread = runOnUiThread;
-    }
-
-    /// <summary>
-    /// Raised on the UI thread when <see cref="FindAccount"/> can return something else than before.
-    /// </summary>
+    /// <summary>Raised on the UI thread when <see cref="FindAccount"/> can return something else than before.</summary>
     public event Action? SessionsChanged;
 
     /// <summary>
-    /// Raised on the UI thread when the server doesn't confirm the local player.
-    /// The status is <see cref="CheckInStatus.Refused"/> or <see cref="CheckInStatus.LoginExpired"/>.
+    /// Raised on the UI thread when the server doesn't confirm the local player, with the status
+    /// <see cref="CheckInStatus.Refused"/> or <see cref="CheckInStatus.LoginExpired"/>.
     /// </summary>
     public event Action<CheckInResult>? CheckInFailed;
 
-    /// <summary>
-    /// Starts reading the list. Call this when the client is connected to the lobby.
-    /// </summary>
+    /// <summary>Starts reading the list. Call this when the client is connected to the lobby.</summary>
     public void Start()
     {
         if (connectionCancellation != null)
@@ -119,7 +101,7 @@ public sealed class AccountSessionService
     /// <param name="account">The account nickname that the player connected with.</param>
     public void CheckIn(LobbyIdentity player, string account)
     {
-        if (connectionCancellation == null || (localPlayer?.Equals(player) == true && localAccount == account))
+        if (connectionCancellation == null || (localPlayer == player && localAccount == account))
             return;
 
         checkInCancellation?.Cancel();
@@ -127,9 +109,7 @@ public sealed class AccountSessionService
         CancellationToken cancellationToken = checkInCancellation.Token;
 
         // A new nickname on the same connection doesn't change who the player is
-        bool isSameConnection = localPlayer?.Ident == player.Ident && localPlayer?.Hostname == player.Hostname && localAccount == account;
-
-        if (!isSameConnection)
+        if (localPlayer?.Ident != player.Ident || localPlayer?.Hostname != player.Hostname || localAccount != account)
             localSessionExpiresAt = default;
 
         localPlayer = player;
@@ -139,17 +119,14 @@ public sealed class AccountSessionService
     }
 
     /// <summary>
-    /// Reads the list again in a few seconds instead of waiting for the next regular time.
-    /// Does nothing if this was called shortly before.
+    /// Reads the list again in a few seconds instead of waiting for the next regular time. Does nothing if this was called shortly before.
     /// </summary>
     public void RefreshSoon()
     {
-        DateTime now = DateTime.UtcNow;
-
-        if (connectionCancellation == null || now - earlyRefreshAt < MinEarlyRefreshInterval)
+        if (connectionCancellation == null || DateTime.UtcNow - earlyRefreshAt < MinEarlyRefreshInterval)
             return;
 
-        earlyRefreshAt = now;
+        earlyRefreshAt = DateTime.UtcNow;
         earlyRefreshRequest.TrySetResult(true);
     }
 
@@ -160,21 +137,19 @@ public sealed class AccountSessionService
     /// <param name="maxNicknameLength">The maximum length of a nickname.</param>
     public void ChangeNickname(string oldNickname, string newNickname, string? ident, string? hostname, int maxNicknameLength)
     {
-        if (string.IsNullOrEmpty(ident) || string.IsNullOrEmpty(hostname) || FindAccount(oldNickname, ident, hostname) is not string account)
-            return;
-
         // The server only confirms the account's nickname and its versions with underscores.
         // Otherwise, players could take their check to somebody else's nickname.
-        if (!NicknamePriority.IsSameNickname(newNickname, account) && !NicknamePriority.IsAlternativeOf(newNickname, account, maxNicknameLength))
-            return;
-
-        nicknameChanges[new LobbyIdentity(newNickname, ident!, hostname!)] = new LobbyIdentity(oldNickname, ident!, hostname!);
+        if (FindAccount(oldNickname, ident, hostname) is string account && (NicknamePriority.IsSameNickname(newNickname, account)
+            || NicknamePriority.IsAlternativeOf(newNickname, account, maxNicknameLength)))
+        {
+            nicknameChanges[new LobbyIdentity(newNickname, ident!, hostname!)] = new LobbyIdentity(oldNickname, ident!, hostname!);
+        }
     }
 
     /// <summary>
-    /// Finds the account that a player in the lobby is logged in to.
+    /// Finds the nickname of the account that a player in the lobby is logged in to.
+    /// Returns null if the player is a guest or the server didn't confirm them.
     /// </summary>
-    /// <returns>The nickname of the account, or null if the player is a guest or the server didn't confirm them.</returns>
     public string? FindAccount(string nickname, string? ident, string? hostname)
     {
         // Users who were in the lobby before us have no ident and hostname until the server sends them
@@ -182,13 +157,12 @@ public sealed class AccountSessionService
             return null;
 
         var player = new LobbyIdentity(nickname, ident!, hostname!);
-        DateTime now = DateTime.UtcNow;
 
         // Our own entry takes a while to arrive in the list
-        if (localPlayer?.Equals(player) == true && now < localSessionExpiresAt)
+        if (localPlayer == player && DateTime.UtcNow < localSessionExpiresAt)
             return localAccount;
 
-        if (now - listReceivedAt >= ListLifetime)
+        if (DateTime.UtcNow - listReceivedAt >= ListLifetime)
             return null;
 
         string? account = list.FindAccount(player);
@@ -203,47 +177,35 @@ public sealed class AccountSessionService
     {
         int failureCount = 0;
 
-        try
+        while (true)
         {
-            while (true)
+            // Created before the request, so that a call to RefreshSoon during it isn't lost
+            TaskCompletionSource<bool> refreshRequest = CreateEarlyRefreshRequest();
+            earlyRefreshRequest = refreshRequest;
+
+            AccountSessionList? newList = await source.GetSessionsAsync(cancellationToken).ConfigureAwait(false);
+            failureCount = newList == null ? failureCount + 1 : 0;
+
+            if (newList != null)
             {
-                // Created before the request, so that a call to RefreshSoon during it isn't lost
-                TaskCompletionSource<bool> refreshRequest = CreateEarlyRefreshRequest();
-                earlyRefreshRequest = refreshRequest;
-
-                AccountSessionList? newList = await source.GetSessionsAsync(cancellationToken).ConfigureAwait(false);
-
-                if (newList != null)
+                Apply(cancellationToken, () =>
                 {
-                    failureCount = 0;
-                    Apply(cancellationToken, () =>
-                    {
-                        list = newList;
-                        listReceivedAt = DateTime.UtcNow;
-                        SessionsChanged?.Invoke();
-                    });
-                }
-                else
-                {
-                    failureCount++;
-                }
-
-                TimeSpan interval = newList != null
-                    ? Clamp(newList.RefreshAfter ?? DefaultListInterval)
-                    : GetRetryDelay(failureCount);
-
-                // The random part keeps clients from asking all at once after the server was down
-                interval += TimeSpan.FromSeconds(random.NextDouble() * MAX_RANDOM_DELAY_SECONDS);
-
-                await Task.WhenAny(Task.Delay(interval, cancellationToken), refreshRequest.Task).ConfigureAwait(false);
-                cancellationToken.ThrowIfCancellationRequested();
-
-                if (refreshRequest.Task.IsCompleted)
-                    await Task.Delay(EarlyRefreshDelay, cancellationToken).ConfigureAwait(false);
+                    list = newList;
+                    listReceivedAt = DateTime.UtcNow;
+                    SessionsChanged?.Invoke();
+                });
             }
-        }
-        catch (OperationCanceledException)
-        {
+
+            TimeSpan interval = newList == null ? GetRetryDelay(failureCount) : Clamp(newList.RefreshAfter ?? DefaultListInterval);
+
+            // The random part keeps clients from asking all at once after the server was down
+            interval += TimeSpan.FromSeconds(random.NextDouble() * MAX_RANDOM_DELAY_SECONDS);
+
+            await Task.WhenAny(Task.Delay(interval, cancellationToken), refreshRequest.Task).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (refreshRequest.Task.IsCompleted)
+                await Task.Delay(EarlyRefreshDelay, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -251,48 +213,38 @@ public sealed class AccountSessionService
     {
         int failureCount = 0;
 
-        try
+        while (true)
         {
-            while (true)
+            CheckInResult result = await source.CheckInAsync(player, account, cancellationToken).ConfigureAwait(false);
+
+            if (result.Status == CheckInStatus.Unavailable)
             {
-                CheckInResult result = await source.CheckInAsync(player, account, cancellationToken).ConfigureAwait(false);
-
-                switch (result.Status)
-                {
-                    case CheckInStatus.Accepted:
-                        failureCount = 0;
-                        Apply(cancellationToken, () =>
-                        {
-                            localSessionExpiresAt = DateTime.UtcNow + (result.ExpiresIn ?? DefaultCheckInLifetime);
-                            SessionsChanged?.Invoke();
-                        });
-                        await Task.Delay(Clamp(result.RefreshAfter ?? DefaultCheckInInterval), cancellationToken).ConfigureAwait(false);
-                        break;
-
-                    case CheckInStatus.Unavailable:
-                        failureCount++;
-                        await Task.Delay(GetRetryDelay(failureCount), cancellationToken).ConfigureAwait(false);
-                        break;
-
-                    default:
-                        Apply(cancellationToken, () =>
-                        {
-                            localSessionExpiresAt = default;
-                            CheckInFailed?.Invoke(result);
-                            SessionsChanged?.Invoke();
-                        });
-                        return;
-                }
+                failureCount++;
+                await Task.Delay(GetRetryDelay(failureCount), cancellationToken).ConfigureAwait(false);
+                continue;
             }
-        }
-        catch (OperationCanceledException)
-        {
+
+            bool isAccepted = result.Status == CheckInStatus.Accepted;
+            failureCount = 0;
+
+            Apply(cancellationToken, () =>
+            {
+                localSessionExpiresAt = isAccepted ? DateTime.UtcNow + (result.ExpiresIn ?? DefaultCheckInLifetime) : default;
+
+                if (!isAccepted)
+                    CheckInFailed?.Invoke(result);
+
+                SessionsChanged?.Invoke();
+            });
+
+            if (!isAccepted)
+                return;
+
+            await Task.Delay(Clamp(result.RefreshAfter ?? DefaultCheckInInterval), cancellationToken).ConfigureAwait(false);
         }
     }
 
-    /// <summary>
-    /// Runs an action on the UI thread, unless the connection it belongs to has ended by then.
-    /// </summary>
+    /// <summary>Runs an action on the UI thread, unless the connection it belongs to has ended by then.</summary>
     private void Apply(CancellationToken cancellationToken, Action action)
         => runOnUiThread(() =>
         {
@@ -303,12 +255,8 @@ public sealed class AccountSessionService
     private static TaskCompletionSource<bool> CreateEarlyRefreshRequest()
         => new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    private static TimeSpan GetRetryDelay(int failureCount)
-    {
-        double seconds = FirstRetryDelay.TotalSeconds * Math.Pow(2, Math.Min(failureCount - 1, 10));
-
-        return TimeSpan.FromSeconds(Math.Min(seconds, MaxRetryDelay.TotalSeconds));
-    }
+    // One minute at first, then two, four and at most five
+    private static TimeSpan GetRetryDelay(int failureCount) => TimeSpan.FromMinutes(Math.Min(5, Math.Pow(2, failureCount - 1)));
 
     private static TimeSpan Clamp(TimeSpan interval)
         => interval < MinInterval ? MinInterval : interval > MaxInterval ? MaxInterval : interval;

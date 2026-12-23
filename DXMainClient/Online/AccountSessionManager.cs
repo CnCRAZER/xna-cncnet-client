@@ -9,21 +9,21 @@ using ClientCore.CnCNetAccounts;
 using ClientCore.Extensions;
 using ClientCore.Launch;
 
+using DTAClient.Domain.Multiplayer.CnCNet;
+
 using Microsoft.Xna.Framework;
 
 using Rampastring.Tools;
+using Rampastring.XNAUI;
 
 namespace DTAClient.Online
 {
     /// <summary>
-    /// Tells the lobby which players are logged in to a CnCNet account, and gives those players
-    /// priority over guests who use their nickname.
+    /// Tells the lobby which players are logged in to a CnCNet account, and gives those players priority over guests who use their nickname.
     /// </summary>
     public class AccountSessionManager
     {
-        /// <param name="connectionManager">The connection to the lobby.</param>
-        /// <param name="service">The connection to the server that knows who is logged in.</param>
-        public AccountSessionManager(CnCNetManager connectionManager, AccountSessionService service)
+        private AccountSessionManager(CnCNetManager connectionManager, AccountSessionService service)
         {
             this.connectionManager = connectionManager;
             this.service = service;
@@ -42,46 +42,60 @@ namespace DTAClient.Online
             service.CheckInFailed += Service_CheckInFailed;
         }
 
+        /// <summary>The connection to the lobby.</summary>
         private readonly CnCNetManager connectionManager;
+
+        /// <summary>The connection to the server that knows who is logged in.</summary>
         private readonly AccountSessionService service;
 
-        /// <summary>
-        /// Nicknames that the server refused lately. Their users can be in channels that we aren't in.
-        /// </summary>
+        /// <summary>Nicknames that the server refused lately. Their users can be in channels that we aren't in.</summary>
         private readonly List<string> refusedNicknames = new List<string>();
 
         private IRCUser? localUser;
         private string? requestedNickname;
 
-        /// <summary>
-        /// Whether the server refused the local player. They have no more rights to their nickname than a guest then.
-        /// </summary>
+        /// <summary>Whether the server refused the local player. They have no more rights to their nickname than a guest then.</summary>
         private bool isRefused;
 
-        /// <summary>
-        /// The account nickname that the local player connected with, or null if they are a guest.
-        /// </summary>
+        /// <summary>The account nickname that the local player connected with, or null if they are a guest.</summary>
         public string? AccountNickname { get; set; }
 
         /// <summary>
-        /// Gets the nickname of the account that a user is logged in to, or null if the server doesn't confirm any.
+        /// Lets the lobby show who is logged in to an account. This works for guests too.
+        /// Returns null if the client has no lobby API for that.
         /// </summary>
-        public string? FindAccount(IRCUser user) => service.FindAccount(user.Name, user.Ident, user.Hostname);
-
-        /// <summary>
-        /// Reports the local player to the server, if they connected with an account and joined the lobby.
-        /// </summary>
-        public void CheckIn()
+        public static AccountSessionManager? Create(CnCNetManager connectionManager, WindowManager windowManager)
         {
-            if (AccountNickname == null || localUser == null || isRefused)
-                return;
+            string url = ClientConfiguration.Instance.CnCNetLobbyApiUrl;
 
-            service.CheckIn(new LobbyIdentity(localUser.Name, localUser.Ident, localUser.Hostname), AccountNickname);
+            if (string.IsNullOrEmpty(url))
+                return null;
+
+            if (!HttpAccountSessionSource.IsValidUrl(url))
+            {
+                Logger.Log("Ignoring CnCNetLobbyApiUrl, because it doesn't start with https://");
+                return null;
+            }
+
+            // Only a guess until the server confirms the login
+            connectionManager.HasAccountNickname = ClientConfiguration.Instance.UseCnCNetAPI && CnCNetAPI.Instance.HasSavedLogin;
+
+            var source = new HttpAccountSessionSource(url, () => CnCNetAPI.Instance.AuthToken, CnCNetAPI.Instance.GetFreshTokenAsync);
+
+            return new AccountSessionManager(connectionManager, new AccountSessionService(source, action => windowManager.AddCallback(action)));
         }
 
-        /// <summary>
-        /// Takes the local player off the server's list and stops. Call this before logging out of the account.
-        /// </summary>
+        /// <summary>Gets the nickname of the account that a user is logged in to, or null if the server doesn't confirm any.</summary>
+        public string? FindAccount(IRCUser user) => service.FindAccount(user.Name, user.Ident, user.Hostname);
+
+        /// <summary>Reports the local player to the server, if they connected with an account and joined the lobby.</summary>
+        public void CheckIn()
+        {
+            if (AccountNickname != null && localUser != null && !isRefused)
+                service.CheckIn(new LobbyIdentity(localUser.Name, localUser.Ident, localUser.Hostname), AccountNickname);
+        }
+
+        /// <summary>Takes the local player off the server's list and stops. Call this before logging out of the account.</summary>
         public void Stop()
         {
             service.Stop();
@@ -93,9 +107,9 @@ namespace DTAClient.Online
         }
 
         /// <summary>
-        /// Changes the local player's nickname if a logged-in player has priority: either somebody else for the
-        /// local player's nickname, or the local player for their account's nickname.
-        /// Does nothing while the player is in a game room, the LAN lobby or a game, which keep track of players by nickname.
+        /// Changes the local player's nickname if a logged-in player has priority: either somebody else for the local player's nickname,
+        /// or the local player for their account's nickname. Does nothing while the player is in a game room, the LAN lobby or a game,
+        /// which keep track of players by nickname.
         /// </summary>
         public void UpdateNickname()
         {
@@ -105,16 +119,13 @@ namespace DTAClient.Online
             if (connectionManager.IsInGameRoom || connectionManager.IsInLanMode || GameSessionManager.IsGameRunning)
                 return;
 
-            string nickname = ProgramConstants.PLAYERNAME;
-            string? ownAccount = isRefused ? null : AccountNickname;
-
-            requestedNickname = NicknamePriority.GetNewNickname(nickname, ownAccount, BelongsToOtherPlayer, IsTaken,
-                ClientConfiguration.Instance.MaxNameLength);
+            requestedNickname = NicknamePriority.GetNewNickname(ProgramConstants.PLAYERNAME, isRefused ? null : AccountNickname,
+                BelongsToOtherPlayer, IsTaken, ClientConfiguration.Instance.MaxNameLength);
 
             if (requestedNickname == null)
                 return;
 
-            Logger.Log($"Account sessions: changing the nickname from {nickname} to {requestedNickname}.");
+            Logger.Log($"Account sessions: changing the nickname from {ProgramConstants.PLAYERNAME} to {requestedNickname}.");
             connectionManager.ChangeNickname(requestedNickname);
         }
 
@@ -183,12 +194,10 @@ namespace DTAClient.Online
 
         private void Service_SessionsChanged()
         {
-            // The list is read about once a minute. Try nicknames again that were refused before, and don't
-            // wait any longer for a change that the server doesn't allow, for example because the last one was
-            // too recent. Asking again right away would make that wait longer.
+            // The list is read about once a minute. Try nicknames again that were refused before, and don't wait any longer for a change
+            // that the server doesn't allow, for example because the last one was too recent. Asking again right away would make that wait longer.
             refusedNicknames.Clear();
             requestedNickname = null;
-
             UpdateNickname();
         }
 

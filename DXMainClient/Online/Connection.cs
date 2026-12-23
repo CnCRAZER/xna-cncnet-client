@@ -86,10 +86,7 @@ namespace DTAClient.Online
         private volatile bool connectionCut = false;
         private volatile bool welcomeMessageReceived = false;
 
-        /// <summary>
-        /// Our nickname according to the messages read so far. <see cref="ProgramConstants.PLAYERNAME"/>
-        /// follows later on the UI thread.
-        /// </summary>
+        /// <summary>Our nickname according to the messages read so far. <see cref="ProgramConstants.PLAYERNAME"/> follows later on the UI thread.</summary>
         private volatile string nickname;
         private volatile bool sendQueueExited = false;
         bool _disconnect = false;
@@ -1003,10 +1000,7 @@ namespace DTAClient.Online
             SendMessage("NICK " + ProgramConstants.PLAYERNAME);
         }
 
-        /// <summary>
-        /// Changes the recipient of private messages that haven't been sent yet, so that they don't go to
-        /// somebody else who takes the old nickname.
-        /// </summary>
+        /// <summary>Changes the recipient of unsent private messages, so that they don't go to somebody else who takes the old nickname.</summary>
         private void RenameRecipient(string oldNickname, string newNickname)
         {
             string oldStart = "PRIVMSG " + oldNickname + " ";

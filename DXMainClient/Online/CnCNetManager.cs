@@ -47,25 +47,20 @@ namespace DTAClient.Online
         public event EventHandler Connected;
 
         /// <summary>
-        /// Raised when the server confirms that the local user joined a channel. The user's ident and hostname
-        /// are then the ones that other users see.
+        /// Raised when the server confirms that the local user joined a channel. Their ident and hostname are then the ones that others see.
         /// </summary>
         public event EventHandler<UserEventArgs> LocalUserJoined;
 
         /// <summary>
-        /// Raised when the server confirms that the local user is no longer in a channel. We usually forget
-        /// a game room's channel before that, when we ask the server to leave it.
+        /// Raised when the server confirms that the local user is no longer in a channel. We usually forget a game room's channel
+        /// before that, when we ask the server to leave it.
         /// </summary>
         public event EventHandler LocalUserLeft;
 
-        /// <summary>
-        /// Raised when any user we can see has changed their nickname, including the local user.
-        /// </summary>
+        /// <summary>Raised when any user we can see has changed their nickname, including the local user.</summary>
         public event EventHandler<UserNameChangedEventArgs> UserNameChanged;
 
-        /// <summary>
-        /// Raised when the server refuses the nickname from <see cref="ChangeNickname"/> because somebody has it.
-        /// </summary>
+        /// <summary>Raised when the server refuses the nickname from <see cref="ChangeNickname"/> because somebody has it.</summary>
         public event EventHandler<UserNameEventArgs> NicknameRefused;
 
         public event EventHandler<UserEventArgs> UserAdded;
@@ -118,34 +113,22 @@ namespace DTAClient.Online
             get { return connected; }
         }
 
-        /// <summary>
-        /// Whether the server has accepted our nickname since we connected.
-        /// </summary>
+        /// <summary>Whether the server has accepted our nickname since we connected.</summary>
         private bool isRegistered;
 
-        /// <summary>
-        /// The channels of game rooms that the local user is in according to the server.
-        /// </summary>
+        /// <summary>The channels of game rooms that the local user is in according to the server.</summary>
         private readonly HashSet<string> joinedGameRooms = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        /// <summary>
-        /// Whether the local user is in a game room. This is also true while they join one, and after they leave it
-        /// until the server confirms that.
-        /// </summary>
+        /// <summary>Whether the local user is in a game room, is joining one, or has left one and the server hasn't confirmed that yet.</summary>
         public bool IsInGameRoom => joinedGameRooms.Count > 0 || channels.Exists(channel => !channel.Persistent);
 
-        /// <summary>
-        /// Whether the LAN lobby is open. A connection attempt that was already running can still succeed then.
-        /// </summary>
+        /// <summary>Whether the LAN lobby is open. A connection attempt that was already running can still succeed then.</summary>
         public bool IsInLanMode { get; set; }
 
         /// <summary>
-        /// Whether the local user's nickname belongs to their account, so that a guest who uses it has to give it up.
+        /// Whether the local user's nickname belongs to their account, so that a guest who uses it has to give it up. The guest's client
+        /// adds one underscore to it then. That version has to be free, so we skip it if the nickname is in use when we connect.
         /// </summary>
-        /// <remarks>
-        /// The guest's client adds one underscore to the nickname then. That version has to be free,
-        /// so we skip it if the nickname is in use when we connect.
-        /// </remarks>
         public bool HasAccountNickname { get; set; }
 
         public bool IsAttemptingConnection
@@ -220,8 +203,7 @@ namespace DTAClient.Online
             if (channel.Persistent)
                 throw new ArgumentException("Persistent channels cannot be removed.".L10N("Client:Main:PersistentChannelRemove"), "channel");
 
-            channels.Remove(channel);
-            RemoveChannelFromAllUsers(channel);
+            ForgetChannel(channel);
         }
 
         public IRCColor[] GetIRCColors()
@@ -234,10 +216,7 @@ namespace DTAClient.Online
             connection.QueueMessage(QueuedMessageType.SYSTEM_MESSAGE, 10, "PART " + channel.ChannelName);
 
             if (!channel.Persistent)
-            {
-                channels.Remove(channel);
-                RemoveChannelFromAllUsers(channel);
-            }
+                ForgetChannel(channel);
         }
 
         public void SetMainChannel(Channel channel)
@@ -290,10 +269,9 @@ namespace DTAClient.Online
             var channel = FindChannel(channelName);
 
             if (channel != null)
-            {
                 channel.OnChannelFull();
-                RemoveRefusedRoom(channel);
-            }
+
+            RemoveRefusedRoom(channel);
         }
 
         public void OnTargetChangeTooFast(string channelName, string message)
@@ -306,10 +284,9 @@ namespace DTAClient.Online
             var channel = FindChannel(channelName);
 
             if (channel != null)
-            {
                 channel.OnTargetChangeTooFast(message);
-                RemoveRefusedRoom(channel);
-            }
+
+            RemoveRefusedRoom(channel);
         }
 
         public void OnChannelInviteOnly(string channelName)
@@ -322,10 +299,9 @@ namespace DTAClient.Online
             var channel = FindChannel(channelName);
 
             if (channel != null)
-            {
                 channel.OnInviteOnlyOnJoin();
-                RemoveRefusedRoom(channel);
-            }
+
+            RemoveRefusedRoom(channel);
         }
 
         public void OnChannelModesChanged(string userName, string channelName, string modeString, List<string> modeParameters)
@@ -623,10 +599,9 @@ namespace DTAClient.Online
         {
             var channel = FindChannel(channelName);
             if (channel != null)
-            {
                 channel.OnInvalidJoinPassword();
-                RemoveRefusedRoom(channel);
-            }
+
+            RemoveRefusedRoom(channel);
         }
 
         public void OnNoticeMessageParsed(string notice, string userName)
@@ -723,8 +698,7 @@ namespace DTAClient.Online
             bool isNewUser = ircUser == null;
             ircUser ??= new IRCUser(name);
 
-            // The server states who joined, so never keep an older ident or hostname:
-            // somebody else could have used this name before.
+            // The server states who joined, so never keep an older ident or hostname: somebody else could have used this name before
             ircUser.Ident = userAddress.Split('@')[0];
             ircUser.Hostname = host;
 
@@ -800,33 +774,8 @@ namespace DTAClient.Online
         private void DoUserKicked(string channelName, string userName)
         {
             Channel channel = FindChannel(channelName);
-
-            if (userName == ProgramConstants.PLAYERNAME)
-                joinedGameRooms.Remove(channelName);
-
-            if (channel == null)
-            {
-                if (userName == ProgramConstants.PLAYERNAME)
-                    LocalUserLeft?.Invoke(this, EventArgs.Empty);
-
-                return;
-            }
-
-            channel.OnUserKicked(userName);
-
-            if (userName == ProgramConstants.PLAYERNAME)
-            {
-                RemoveChannelFromAllUsers(channel);
-
-                if (!channel.Persistent)
-                    channels.Remove(channel);
-
-                channel.ClearUsers();
-                LocalUserLeft?.Invoke(this, EventArgs.Empty);
-                return;
-            }
-
-            RemoveChannelFromUser(userName, channel.ChannelName);
+            channel?.OnUserKicked(userName);
+            RemoveUserFromChannel(userName, channelName, channel);
         }
 
         public void OnUserLeftChannel(string channelName, string userName)
@@ -838,34 +787,29 @@ namespace DTAClient.Online
         private void DoUserLeftChannel(string channelName, string userName)
         {
             Channel channel = FindChannel(channelName);
+            channel?.OnUserLeft(userName);
+            RemoveUserFromChannel(userName, channelName, channel);
+        }
 
-            if (userName == ProgramConstants.PLAYERNAME)
-                joinedGameRooms.Remove(channelName);
-
-            if (channel == null)
+        private void RemoveUserFromChannel(string userName, string channelName, Channel channel)
+        {
+            if (userName != ProgramConstants.PLAYERNAME)
             {
-                if (userName == ProgramConstants.PLAYERNAME)
-                    LocalUserLeft?.Invoke(this, EventArgs.Empty);
+                if (channel != null)
+                    RemoveChannelFromUser(userName, channel.ChannelName);
 
                 return;
             }
 
-            channel.OnUserLeft(userName);
+            joinedGameRooms.Remove(channelName);
 
-            if (userName == ProgramConstants.PLAYERNAME)
+            if (channel != null)
             {
-                RemoveChannelFromAllUsers(channel);
-
-                if (!channel.Persistent)
-                    channels.Remove(channel);
-
+                ForgetChannel(channel);
                 channel.ClearUsers();
-                LocalUserLeft?.Invoke(this, EventArgs.Empty);
-
-                return;
             }
 
-            RemoveChannelFromUser(userName, channel.ChannelName);
+            LocalUserLeft?.Invoke(this, EventArgs.Empty);
         }
 
         private static void AddChannelToUser(IRCUser user, Channel channel)
@@ -875,11 +819,10 @@ namespace DTAClient.Online
         }
 
         /// <summary>
-        /// Removes a channel that the local user is no longer in from all users in the global user list,
-        /// and removes the users that we no longer share a channel with. We don't see them quit or change
-        /// their name anymore, so what we know about them would go out of date.
+        /// Removes a channel that the local user is no longer in from all users in the global user list, and the users that we no longer
+        /// share a channel with. We don't see them quit or change their name anymore, so what we know about them would go out of date.
         /// </summary>
-        private void RemoveChannelFromAllUsers(Channel channel)
+        private void ForgetChannel(Channel channel)
         {
             for (int i = userList.Count - 1; i >= 0; i--)
             {
@@ -891,6 +834,9 @@ namespace DTAClient.Online
                     UserRemoved?.Invoke(this, new UserNameIndexEventArgs(i, user.Name));
                 }
             }
+
+            if (!channel.Persistent)
+                channels.Remove(channel);
         }
 
         /// <summary>
@@ -1106,8 +1052,7 @@ namespace DTAClient.Online
         }
 
         /// <summary>
-        /// Asks the server for another nickname while we're connected. <see cref="ProgramConstants.PLAYERNAME"/>
-        /// changes when the server confirms it.
+        /// Asks the server for another nickname while we're connected. <see cref="ProgramConstants.PLAYERNAME"/> changes when it confirms that.
         /// </summary>
         public void ChangeNickname(string nickname)
             => SendCustomMessage(new QueuedMessage("NICK " + nickname, QueuedMessageType.INSTANT_MESSAGE, 0));
@@ -1121,19 +1066,16 @@ namespace DTAClient.Online
         {
             BannedFromChannel?.Invoke(this, new ChannelEventArgs(channelName));
 
-            Channel channel = FindChannel(channelName);
-            if (channel != null)
-                RemoveRefusedRoom(channel);
+            RemoveRefusedRoom(FindChannel(channelName));
         }
 
         /// <summary>
-        /// Removes a game room that the server didn't let us into. The lobby only does this for rooms of new games
-        /// that somebody else hosts.
+        /// Removes a game room that the server didn't let us into. The lobby only does this for rooms of new games that somebody else hosts.
         /// </summary>
         private void RemoveRefusedRoom(Channel channel)
         {
-            if (!channel.Persistent && !joinedGameRooms.Contains(channel.ChannelName))
-                RemoveChannel(channel);
+            if (channel != null && !channel.Persistent && !joinedGameRooms.Contains(channel.ChannelName))
+                ForgetChannel(channel);
         }
 
         public void OnUserNicknameChange(string oldNickname, string newNickname)
