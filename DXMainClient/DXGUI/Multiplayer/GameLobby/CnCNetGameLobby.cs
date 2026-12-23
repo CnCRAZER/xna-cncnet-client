@@ -1079,9 +1079,13 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 _negotiator.RemovePlayer(e.UserName);
                 _linkFailures.Remove(e.UserName);
                 Players.RemoveAt(index);
-                CopyPlayerDataToUI();
-                UpdateDiscordPresence();
                 ClearReadyStatuses();
+                CopyPlayerDataToUI();
+
+                if (IsHost)
+                    BroadcastPlayerOptions();
+
+                UpdateDiscordPresence();
                 CheckAutoStartGame();
             }
         }
@@ -2075,7 +2079,12 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             sb.Append((int)_tunnelMode);
             sb.Append(ddDifficulty?.SelectedIndex ?? -1);
 
-            channel.SendCTCPMessage(sb.ToString(), QueuedMessageType.GAME_SETTINGS_MESSAGE, 11);
+            // Players clear their ready statuses when they receive this, so it has to be sent
+            // before any player options that are already waiting in the send queue.
+            channel.SendCTCPMessage(sb.ToString(), QueuedMessageType.GAME_SETTINGS_MESSAGE, 12);
+
+            if (Players.Count > 1)
+                BroadcastPlayerOptions();
         }
 
         /// <summary>
