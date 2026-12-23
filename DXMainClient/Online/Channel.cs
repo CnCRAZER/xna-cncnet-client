@@ -124,7 +124,9 @@ namespace DTAClient.Online
                     string.Format("{0} has joined {1}.".L10N("Client:Main:PlayerJoinChannel"), user.IRCUser.Name, UIName)));
             }
 
-            if (ClientConfiguration.Instance.ClientGameType != ClientType.YR)
+            // The details from the server also tell which players are logged in to an account
+            if (ClientConfiguration.Instance.ClientGameType != ClientType.YR
+                || !string.IsNullOrEmpty(ClientConfiguration.Instance.CnCNetLobbyApiUrl))
             {
                 if (Persistent && IsChatChannel && user.IRCUser.Name == ProgramConstants.PLAYERNAME)
                     RequestUserInfo();

@@ -1,15 +1,25 @@
-﻿using DTAClient.Domain.Multiplayer.CnCNet;
-using DTAClient.Online;
-using ClientCore.Extensions;
-using Microsoft.Xna.Framework;
-using Microsoft.Xna.Framework.Graphics;
-using Rampastring.XNAUI;
-using Rampastring.XNAUI.XNAControls;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+
+using ClientCore.Extensions;
+
+using ClientGUI;
+
+using DTAClient.Domain.Multiplayer.CnCNet;
+using DTAClient.Online;
+
+using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Graphics;
+
+using Rampastring.XNAUI;
+using Rampastring.XNAUI.XNAControls;
+
 using SixLabors.ImageSharp;
+
 using Color = Microsoft.Xna.Framework.Color;
+using Point = Microsoft.Xna.Framework.Point;
 using Rectangle = Microsoft.Xna.Framework.Rectangle;
 
 namespace DTAClient.DXGUI.Multiplayer
@@ -20,14 +30,24 @@ namespace DTAClient.DXGUI.Multiplayer
     public class PlayerListBox : XNAListBox
     {
         private const int MARGIN = 2;
+        private const int ACCOUNT_ICON_MARGIN = 4;
 
         public List<ChannelUser> Users;
+
+        /// <summary>
+        /// Gets the nickname of the account that a user is logged in to, or null if there is none.
+        /// Users with an account have an icon after their name.
+        /// </summary>
+        public Func<IRCUser, string> FindAccount { get; set; }
 
         private Texture2D adminGameIcon;
         private Texture2D unknownGameIcon;
         private Texture2D friendIcon;
         private Texture2D ignoreIcon;
         private Texture2D? voiceIcon;
+        private Texture2D accountIcon;
+
+        private ToolTip accountToolTip;
 
         private GameCollection gameCollection;
 
@@ -40,6 +60,7 @@ namespace DTAClient.DXGUI.Multiplayer
             var assembly = Assembly.GetAssembly(typeof(GameCollection));
             using Stream cncnetIconStream = assembly.GetManifestResourceStream("DTAClient.Icons.cncneticon.png");
             using Stream unknownIconStream = assembly.GetManifestResourceStream("DTAClient.Icons.unknownicon.png");
+            using Stream accountIconStream = assembly.GetManifestResourceStream("DTAClient.Icons.accounticon.png");
 
             adminGameIcon = AssetLoader.TextureFromImage(Image.Load(cncnetIconStream));
             unknownGameIcon = AssetLoader.TextureFromImage(Image.Load(unknownIconStream));
@@ -49,6 +70,25 @@ namespace DTAClient.DXGUI.Multiplayer
             const string voiceIconName = "voiceicon.png";
             if (AssetLoader.AssetExists(voiceIconName))
                 voiceIcon = AssetLoader.LoadTexture(voiceIconName);
+
+            const string accountIconName = "accounticon.png";
+            accountIcon = AssetLoader.AssetExists(accountIconName)
+                ? AssetLoader.LoadTexture(accountIconName)
+                : AssetLoader.TextureFromImage(Image.Load(accountIconStream));
+        }
+
+        public override void Initialize()
+        {
+            base.Initialize();
+
+            accountToolTip = new ToolTip(WindowManager, this);
+        }
+
+        public override void Update(GameTime gameTime)
+        {
+            base.Update(gameTime);
+
+            UpdateAccountToolTip();
         }
 
         public void AddUser(ChannelUser user)
@@ -135,6 +175,9 @@ namespace DTAClient.DXGUI.Multiplayer
                 string name = user.IsAdmin ? user.IRCUser.Name + " " + "(Admin)".L10N("Client:Main:AdminSuffix") : user.IRCUser.Name;
                 x += lbItem.TextXPadding;
 
+                if (FindAccount?.Invoke(user.IRCUser) != null)
+                    name = DrawAccountIcon(name, x, height);
+
                 DrawStringWithShadow(name, FontIndex,
                     new Vector2(x, height),
                     user.IsAdmin ? Color.Red : lbItem.TextColor);
@@ -146,6 +189,51 @@ namespace DTAClient.DXGUI.Multiplayer
                 DrawPanelBorders();
 
             DrawChildren(gameTime);
+        }
+
+        /// <summary>
+        /// Draws the icon of users who are logged in to an account, right after their name.
+        /// </summary>
+        /// <returns>The name, shortened if there isn't enough room for it and the icon.</returns>
+        private string DrawAccountIcon(string name, int x, int y)
+        {
+            int right = Width - TextBorderDistance - (EnableScrollbar && ScrollBar.IsDrawn() ? ScrollBar.Width : 0);
+            int availableWidth = right - x - ACCOUNT_ICON_MARGIN - accountIcon.Width;
+
+            string shownName = name;
+            int nameWidth = GetTextWidth(shownName);
+
+            for (int length = name.Length - 1; nameWidth > availableWidth && length > 0; length--)
+            {
+                shownName = name.Substring(0, length) + "...";
+                nameWidth = GetTextWidth(shownName);
+            }
+
+            DrawTexture(accountIcon, new Rectangle(x + nameWidth + ACCOUNT_ICON_MARGIN, y + (LineHeight - accountIcon.Height) / 2,
+                accountIcon.Width, accountIcon.Height), Color.White);
+
+            return shownName;
+        }
+
+        private int GetTextWidth(string text) => (int)Math.Ceiling(Renderer.GetTextDimensions(text, FontIndex).X);
+
+        private void UpdateAccountToolTip()
+        {
+            string account = IsActive && HoveredIndex >= 0 && HoveredIndex < Items.Count
+                ? FindAccount?.Invoke(((ChannelUser)Items[HoveredIndex].Tag).IRCUser)
+                : null;
+
+            string text = account == null ? string.Empty : string.Format("CnCNet account: {0}".L10N("Client:Main:PlayerAccountToolTip"), account);
+
+            if (accountToolTip.Text != text)
+                accountToolTip.Text = text;
+
+            // Show it beside the list, so that it doesn't cover other names
+            if (text != string.Empty)
+            {
+                accountToolTip.DisplayAtLocation(new Point(GetWindowPoint().X - accountToolTip.Width - MARGIN,
+                    Cursor.Location.Y + accountToolTip.Height / 2));
+            }
         }
 
         private void UpdateItemInfo(ChannelUser user, XNAListBoxItem item)

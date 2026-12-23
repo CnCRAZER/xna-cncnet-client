@@ -85,6 +85,12 @@ namespace DTAClient.Online
 
         private volatile bool connectionCut = false;
         private volatile bool welcomeMessageReceived = false;
+
+        /// <summary>
+        /// Our nickname according to the messages read so far. <see cref="ProgramConstants.PLAYERNAME"/>
+        /// follows later on the UI thread.
+        /// </summary>
+        private volatile string nickname;
         private volatile bool sendQueueExited = false;
         bool _disconnect = false;
         private bool disconnect
@@ -596,6 +602,7 @@ namespace DTAClient.Online
 
                         case 001: // Welcome message
                             message = serverMessagePart + parameters[1];
+                            nickname = parameters[0];
                             welcomeMessageReceived = true;
                             connectionManager.OnWelcomeMessageReceived(message);
                             reconnectCount = 0;
@@ -630,7 +637,7 @@ namespace DTAClient.Online
                             break;
                         case 301: // AWAY message
                             string awayTarget = parameters[0];
-                            if (awayTarget != ProgramConstants.PLAYERNAME)
+                            if (awayTarget != nickname)
                                 break;
                             string awayPlayer = parameters[1];
                             string awayReason = parameters[2];
@@ -638,13 +645,13 @@ namespace DTAClient.Online
                             break;
                         case 332: // Channel topic message
                             string _target = parameters[0];
-                            if (_target != ProgramConstants.PLAYERNAME)
+                            if (_target != nickname)
                                 break;
                             connectionManager.OnChannelTopicReceived(parameters[1], parameters[2]);
                             break;
                         case 353: // User list (reply to NAMES)
                             string target = parameters[0];
-                            if (target != ProgramConstants.PLAYERNAME)
+                            if (target != nickname)
                                 break;
                             string channelName = parameters[2];
                             string[] users = parameters[3].Split(new char[1] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
@@ -663,7 +670,7 @@ namespace DTAClient.Online
                         case 433: // Name already in use
                             message = serverMessagePart + parameters[1] + ": " + parameters[2];
                             //connectionManager.OnGenericServerMessageReceived(message);
-                            connectionManager.OnNameAlreadyInUse();
+                            connectionManager.OnNameAlreadyInUse(parameters[1]);
                             break;
                         case 451: // Not registered
                             Register();
@@ -701,7 +708,7 @@ namespace DTAClient.Online
                                 string ctcpSender = prefix.Substring(0, noticeExclamIndex);
 
                                 // Record the sender's ident before the message is handled, because blocked users are recognized by ident
-                                if (channelName == ProgramConstants.PLAYERNAME)
+                                if (channelName == nickname)
                                     connectionManager.OnUserIdentReceived(ctcpSender, GetIdentFromPrefix(prefix));
 
                                 connectionManager.OnCTCPParsed(channelName, ctcpSender, ctcpMessage);
@@ -756,7 +763,7 @@ namespace DTAClient.Online
                         {
                             if (recipient.StartsWith("#"))
                                 connectionManager.OnChatMessageReceived(recipient, pmsgUserName, pmsgIdent, privmsg);
-                            else if (recipient == ProgramConstants.PLAYERNAME)
+                            else if (recipient == nickname)
                             {
                                 // Record the sender's ident before the message is handled, because blocked users are recognized by ident
                                 connectionManager.OnUserIdentReceived(pmsgUserName, pmsgIdent);
@@ -810,6 +817,10 @@ namespace DTAClient.Online
                             string oldNick = prefix.Substring(0, nickExclamIndex);
                             string newNick = parameters[0];
                             Logger.Log("Nick change - " + oldNick + " -> " + newNick);
+
+                            if (oldNick == nickname)
+                                nickname = newNick;
+
                             RenameRecipient(oldNick, newNick);
                             connectionManager.OnUserNicknameChange(oldNick, newNick);
                         }
