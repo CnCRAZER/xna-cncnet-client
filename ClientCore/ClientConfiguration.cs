@@ -476,7 +476,7 @@ namespace ClientCore
 
         public bool DisplayPlayerCountInTopBar => clientDefinitionsIni.GetBooleanValue(SETTINGS, "DisplayPlayerCountInTopBar", false);
 
-        public bool UseCnCNetAPI => clientDefinitionsIni.GetBooleanValue(SETTINGS, "UseCnCNetAPI", false);
+        public bool UseCnCNetAPI => clientDefinitionsIni.GetBooleanValue(SETTINGS, "UseCnCNetAPI", true);
 
         /// <summary>Base URL for the CnCNet API, typically ends with /api/v1/.</summary>
         public string CnCNetApiUrl => clientDefinitionsIni.GetStringValue(SETTINGS, "CnCNetAPIUrl", "https://ladder.cncnet.org/api/v1/");
