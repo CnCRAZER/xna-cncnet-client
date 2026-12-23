@@ -332,7 +332,10 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             gameSaved = false;
 
             PlayerInfo pInfo = Players.Find(p => p.Name == ProgramConstants.PLAYERNAME);
-            pInfo.IsInGame = false;
+
+            // The player list is empty if the lobby was closed during the match.
+            if (pInfo != null)
+                pInfo.IsInGame = false;
 
             if (UserINISettings.Instance.StopGameLobbyMessageAudio)
                 sndMessageSound.Enabled = true;

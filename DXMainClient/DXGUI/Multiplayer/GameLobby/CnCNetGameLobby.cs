@@ -923,6 +923,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         {
             base.Clear();
 
+            StopInactiveCheck();
             _negotiator.ClearAll();
             _linkFailures.Clear();
             _allNegotiationsCompleteMessageShown = false;
@@ -975,7 +976,6 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         {
             if (IsHost)
             {
-                StopInactiveCheck();
                 closed = true;
                 BroadcastGame();
             }
@@ -2382,6 +2382,10 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             base.GameProcessExited();
 
             tunnelHandler.StopGameBridge();
+
+            // The lobby can have been closed during the match.
+            if (Players.Count == 0)
+                return;
 
             channel.SendCTCPMessage("RETURN", QueuedMessageType.SYSTEM_MESSAGE, 20);
             ReturnNotification(ProgramConstants.PLAYERNAME);
