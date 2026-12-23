@@ -689,6 +689,14 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
         protected override void RequestReadyStatus()
         {
+            if (Map == null || GameMode == null)
+            {
+                MapMissingNotification();
+                SendMessageToHost(PLAYER_NOT_READY_REQUEST);
+
+                return;
+            }
+
             SendMessageToHost(PLAYER_READY_REQUEST + " " + Convert.ToInt32(chkAutoReady.Checked));
 
             // The ready request always makes the player ready, so a ready player also has to take it back.

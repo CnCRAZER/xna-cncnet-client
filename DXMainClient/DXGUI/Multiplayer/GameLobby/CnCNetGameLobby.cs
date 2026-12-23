@@ -815,6 +815,8 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 }
                 else if (Locked && Players.Count >= oldPlayerLimit && Players.Count < playerLimit && !ProgramConstants.IsInGame)
                 {
+                    // Unlocking the room would also cancel the countdown, but it would turn auto-launch off.
+                    CancelLaunchCountdown(LaunchCancelReason.LobbyChanged);
                     UnlockGame(true);
                 }
 
@@ -1374,9 +1376,18 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         /// </summary>
         private void AbortV3DynamicLaunch()
         {
-            // The host was already notified, and can also have left the lobby or be alone in it by now.
+            // The host can also have left the lobby or be alone in it by now.
             if (IsHost && Players.Count > 1)
+            {
+                // The check has not notified the host if it ended because of a different tunnel mode.
+                if (_tunnelMode != TunnelMode.V3Dynamic)
+                {
+                    CancelLaunch(LaunchCancelReason.LobbyChanged, retryAutoLaunch: true);
+                    return;
+                }
+
                 BroadcastLaunchCancellation(LaunchCancelReason.LaunchFailed);
+            }
 
             OnLaunchPreparationAborted();
         }
@@ -1548,11 +1559,10 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         {
             if (Map == null || GameMode == null)
             {
-                AddNotice(("The game host needs to select a different map or " +
-                    "you will be unable to participate in the match.").L10N("Client:Main:HostMustReplaceMap"));
+                MapMissingNotification();
 
-                if (chkAutoReady.Checked)
-                    channel.SendCTCPMessage("R 0", QueuedMessageType.GAME_PLAYERS_READY_STATUS_MESSAGE, 5);
+                if (chkAutoReady.Checked || IsLaunchCountdownActive)
+                    SendReadyStatus(0);
 
                 return;
             }
@@ -1563,11 +1573,19 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
             int readyState = 0;
 
+            // A delayed game option message that arrives during the countdown can clear the local ready status
+            // although the host counts the player as ready, so a click takes it back even then. Spectators can
+            // really be not ready during the countdown.
             if (chkAutoReady.Checked)
                 readyState = 2;
             else if (!pInfo.Ready && (!IsLaunchCountdownActive || IsPlayerSpectator(pInfo)))
                 readyState = 1;
 
+            SendReadyStatus(readyState);
+        }
+
+        private void SendReadyStatus(int readyState)
+        {
             // The host needs this before the launch, so it also has to skip the send queue during the countdown.
             if (IsLaunchCountdownActive)
                 channel.SendCTCPMessage($"R {readyState}", QueuedMessageType.INSTANT_MESSAGE, 0);
