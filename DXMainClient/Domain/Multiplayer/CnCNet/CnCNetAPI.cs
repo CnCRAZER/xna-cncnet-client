@@ -57,6 +57,12 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
 
         private const int REQUEST_TIMEOUT = 10000; // In milliseconds
 
+        // The server's logins last 24 hours
+        private static readonly TimeSpan TokenRenewalAge = TimeSpan.FromHours(12);
+
+        private readonly object tokenLocker = new object();
+        private DateTime tokenReceivedAt;
+
         // Not the Quick Match client's key: renewing or logging out here would end that client's login too
         private const string tokenPath = "SOFTWARE\\CnCNet\\XNAClient";
         private static string TokenFilePath => SafePath.CombineFilePath(ProgramConstants.ClientUserFilesPath, "access.token");
@@ -82,12 +88,17 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
         }
 
         /// <summary>
+        /// Whether there is a saved login that <see cref="InitializeAccountAsync"/> can try to restore.
+        /// </summary>
+        public bool HasSavedLogin => !string.IsNullOrEmpty(ReadAuthToken());
+
+        /// <summary>
         /// Restores and renews the saved login, if there is one, and retrieves the latest account data.
         /// This method is safe to call from a background thread, but not while another call is running.
         /// </summary>
         public async Task InitializeAccountAsync()
         {
-            AuthToken = ReadAuthToken();
+            SetAuthToken(ReadAuthToken());
             if (string.IsNullOrEmpty(AuthToken))
                 return;
 
@@ -96,10 +107,79 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
             if (string.IsNullOrEmpty(renewedToken?.Token))
                 return;
 
-            AuthToken = renewedToken.Token;
-            WriteAuthToken(AuthToken);
+            SetAuthToken(renewedToken.Token);
+            WriteAuthToken(renewedToken.Token);
 
             IsAuthed = await GetAccountsAsync();
+        }
+
+        /// <summary>
+        /// Gets the token of the current login for a request in the background. Renews the login first
+        /// if it would end soon, so that a client that stays open doesn't lose it.
+        /// </summary>
+        /// <returns>The token, or null if the user isn't logged in.</returns>
+        /// <remarks>
+        /// Unlike other requests, a failed renewal doesn't log out. The old login may still work.
+        /// </remarks>
+        public async Task<string?> GetFreshTokenAsync()
+        {
+            string? oldToken;
+
+            lock (tokenLocker)
+            {
+                oldToken = AuthToken;
+
+                if (string.IsNullOrEmpty(oldToken) || DateTime.UtcNow - tokenReceivedAt < TokenRenewalAge)
+                    return oldToken;
+            }
+
+            string? newToken = await RenewTokenAsync(oldToken);
+
+            lock (tokenLocker)
+            {
+                // The user can have logged out in the meantime
+                if (AuthToken == oldToken && !string.IsNullOrEmpty(newToken))
+                {
+                    SetAuthToken(newToken);
+
+                    if (ReadAuthToken() == oldToken)
+                        WriteAuthToken(newToken);
+                }
+
+                return AuthToken;
+            }
+        }
+
+        private static async Task<string?> RenewTokenAsync(string token)
+        {
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, ApiBaseUrl + API_AUTH_REFRESH);
+                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+                using HttpResponseMessage response = await httpClient.SendAsync(request);
+
+                if (response.IsSuccessStatusCode)
+                    return JsonConvert.DeserializeObject<AuthTokenResponse>(await response.Content.ReadAsStringAsync())?.Token;
+
+                Logger.Log($"CnCNetAPI: Renewing the login failed with status code {(int)response.StatusCode}.");
+            }
+            catch (Exception ex)
+            {
+                Logger.Log("CnCNetAPI: Renewing the login failed: " + ex.Message);
+            }
+
+            return null;
+        }
+
+        private void SetAuthToken(string? token)
+        {
+            lock (tokenLocker)
+            {
+                AuthToken = token;
+                tokenReceivedAt = DateTime.UtcNow;
+            }
         }
 
         /// <summary>
@@ -117,7 +197,7 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
             if (authToken == null)
                 return false;
 
-            AuthToken = authToken.Token;
+            SetAuthToken(authToken.Token);
 
             if (!await GetAccountsAsync())
                 return false;
@@ -135,14 +215,13 @@ namespace DTAClient.Domain.Multiplayer.CnCNet
 
         public void Logout()
         {
-            try
+            lock (tokenLocker)
             {
                 ClearAuthToken();
+                SetAuthToken(string.Empty);
             }
-            catch { }
 
             IsAuthed = false;
-            AuthToken = string.Empty;
             Accounts.Clear();
         }
 
