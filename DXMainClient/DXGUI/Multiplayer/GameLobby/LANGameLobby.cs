@@ -150,6 +150,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 return false;
 
             leaving = false;
+            timeSinceLastReceivedCommand = TimeSpan.Zero;
             sessionId++;
             Refresh(isHost);
 

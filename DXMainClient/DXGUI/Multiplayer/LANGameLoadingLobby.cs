@@ -114,6 +114,7 @@ namespace DTAClient.DXGUI.Multiplayer
                 return false;
 
             leaving = false;
+            timeSinceLastReceivedCommand = TimeSpan.Zero;
             sessionId++;
             Refresh(isHost);
 
