@@ -810,6 +810,7 @@ namespace DTAClient.Online
                             string oldNick = prefix.Substring(0, nickExclamIndex);
                             string newNick = parameters[0];
                             Logger.Log("Nick change - " + oldNick + " -> " + newNick);
+                            RenameRecipient(oldNick, newNick);
                             connectionManager.OnUserNicknameChange(oldNick, newNick);
                         }
                         break;
@@ -989,6 +990,24 @@ namespace DTAClient.Online
         public void ChangeNickname()
         {
             SendMessage("NICK " + ProgramConstants.PLAYERNAME);
+        }
+
+        /// <summary>
+        /// Changes the recipient of private messages that haven't been sent yet, so that they don't go to
+        /// somebody else who takes the old nickname.
+        /// </summary>
+        private void RenameRecipient(string oldNickname, string newNickname)
+        {
+            string oldStart = "PRIVMSG " + oldNickname + " ";
+
+            lock (messageQueueLocker)
+            {
+                foreach (QueuedMessage qm in MessageQueue)
+                {
+                    if (qm.Command.StartsWith(oldStart, StringComparison.OrdinalIgnoreCase))
+                        qm.Command = "PRIVMSG " + newNickname + " " + qm.Command.Substring(oldStart.Length);
+                }
+            }
         }
 
         public void QueueMessage(QueuedMessageType type, int priority, string message, bool replace = false)

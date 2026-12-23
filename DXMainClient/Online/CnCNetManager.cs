@@ -48,6 +48,11 @@ namespace DTAClient.Online
         /// </summary>
         public event EventHandler<UserEventArgs> LocalUserJoined;
 
+        /// <summary>
+        /// Raised when any user we can see has changed their nickname, including the local user.
+        /// </summary>
+        public event EventHandler<UserNameChangedEventArgs> UserNameChanged;
+
         public event EventHandler<UserEventArgs> UserAdded;
         public event EventHandler<UserEventArgs> UserGameIndexUpdated;
         public event EventHandler<UserNameIndexEventArgs> UserRemoved;
@@ -1050,7 +1055,10 @@ namespace DTAClient.Online
             // since it removes them by userList index and rebuilds that list when a user is added, not on a re-sort.
             userListNeedsSort = true;
 
-            channels.ForEach(ch => ch.OnUserNameChanged(realOldNickname, newNickname));
+            bool isFriend = cncNetUserData.IsFriend(newNickname);
+            channels.ForEach(ch => ch.OnUserNameChanged(realOldNickname, newNickname, isFriend));
+
+            UserNameChanged?.Invoke(this, new UserNameChangedEventArgs(realOldNickname, user));
         }
 
         public void OnServerLatencyTested(int candidateCount, int closerCount)

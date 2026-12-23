@@ -9,7 +9,7 @@ namespace DTAClient.Online
             IrcUser = user;
         }
 
-        public IRCUser IrcUser { get; private set; }
+        public IRCUser IrcUser { get; set; }
 
         public List<ChatMessage> Messages = new List<ChatMessage>();
     }
