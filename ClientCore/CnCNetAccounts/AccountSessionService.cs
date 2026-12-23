@@ -20,7 +20,7 @@ public sealed class AccountSessionService
     /// How long a list stays usable when the server can't be reached. The server drops connections
     /// that don't check in for this long, so an older list could show players that left long ago.
     /// </summary>
-    public static readonly TimeSpan ListLifetime = TimeSpan.FromMinutes(12);
+    private static readonly TimeSpan ListLifetime = TimeSpan.FromMinutes(12);
 
     private static readonly TimeSpan DefaultListInterval = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan DefaultCheckInInterval = TimeSpan.FromMinutes(5);
@@ -38,8 +38,6 @@ public sealed class AccountSessionService
 
     private readonly IAccountSessionSource source;
     private readonly Action<Action> runOnUiThread;
-    private readonly Func<DateTime> getUtcNow;
-    private readonly Func<TimeSpan, CancellationToken, Task> delay;
     private readonly Random random = new Random();
 
     // The new connection details of logged-in players who changed their nickname, with the ones they had before
@@ -60,15 +58,10 @@ public sealed class AccountSessionService
 
     /// <param name="source">The server to ask.</param>
     /// <param name="runOnUiThread">Runs an action on the UI thread.</param>
-    /// <param name="getUtcNow">Replaces the clock in tests.</param>
-    /// <param name="delay">Replaces waiting in tests.</param>
-    public AccountSessionService(IAccountSessionSource source, Action<Action> runOnUiThread,
-        Func<DateTime>? getUtcNow = null, Func<TimeSpan, CancellationToken, Task>? delay = null)
+    public AccountSessionService(IAccountSessionSource source, Action<Action> runOnUiThread)
     {
         this.source = source;
         this.runOnUiThread = runOnUiThread;
-        this.getUtcNow = getUtcNow ?? (() => DateTime.UtcNow);
-        this.delay = delay ?? Task.Delay;
     }
 
     /// <summary>
@@ -151,7 +144,7 @@ public sealed class AccountSessionService
     /// </summary>
     public void RefreshSoon()
     {
-        DateTime now = getUtcNow();
+        DateTime now = DateTime.UtcNow;
 
         if (connectionCancellation == null || now - earlyRefreshAt < MinEarlyRefreshInterval)
             return;
@@ -189,7 +182,7 @@ public sealed class AccountSessionService
             return null;
 
         var player = new LobbyIdentity(nickname, ident!, hostname!);
-        DateTime now = getUtcNow();
+        DateTime now = DateTime.UtcNow;
 
         // Our own entry takes a while to arrive in the list
         if (localPlayer?.Equals(player) == true && now < localSessionExpiresAt)
@@ -226,7 +219,7 @@ public sealed class AccountSessionService
                     Apply(cancellationToken, () =>
                     {
                         list = newList;
-                        listReceivedAt = getUtcNow();
+                        listReceivedAt = DateTime.UtcNow;
                         SessionsChanged?.Invoke();
                     });
                 }
@@ -242,11 +235,11 @@ public sealed class AccountSessionService
                 // The random part keeps clients from asking all at once after the server was down
                 interval += TimeSpan.FromSeconds(random.NextDouble() * MAX_RANDOM_DELAY_SECONDS);
 
-                await Task.WhenAny(delay(interval, cancellationToken), refreshRequest.Task).ConfigureAwait(false);
+                await Task.WhenAny(Task.Delay(interval, cancellationToken), refreshRequest.Task).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
 
                 if (refreshRequest.Task.IsCompleted)
-                    await delay(EarlyRefreshDelay, cancellationToken).ConfigureAwait(false);
+                    await Task.Delay(EarlyRefreshDelay, cancellationToken).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException)
@@ -270,15 +263,15 @@ public sealed class AccountSessionService
                         failureCount = 0;
                         Apply(cancellationToken, () =>
                         {
-                            localSessionExpiresAt = getUtcNow() + (result.ExpiresIn ?? DefaultCheckInLifetime);
+                            localSessionExpiresAt = DateTime.UtcNow + (result.ExpiresIn ?? DefaultCheckInLifetime);
                             SessionsChanged?.Invoke();
                         });
-                        await delay(Clamp(result.RefreshAfter ?? DefaultCheckInInterval), cancellationToken).ConfigureAwait(false);
+                        await Task.Delay(Clamp(result.RefreshAfter ?? DefaultCheckInInterval), cancellationToken).ConfigureAwait(false);
                         break;
 
                     case CheckInStatus.Unavailable:
                         failureCount++;
-                        await delay(GetRetryDelay(failureCount), cancellationToken).ConfigureAwait(false);
+                        await Task.Delay(GetRetryDelay(failureCount), cancellationToken).ConfigureAwait(false);
                         break;
 
                     default:

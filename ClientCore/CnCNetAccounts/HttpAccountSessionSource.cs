@@ -38,8 +38,7 @@ public sealed class HttpAccountSessionSource : IAccountSessionSource
     /// <param name="baseUrl">The address of the lobby API. Must be valid according to <see cref="IsValidUrl"/>.</param>
     /// <param name="getToken">Gets the token of the account login, or null without a login.</param>
     /// <param name="getFreshTokenAsync">Like <paramref name="getToken"/>, but renews the login first if that's due.</param>
-    /// <param name="handler">Replaces the network in tests.</param>
-    public HttpAccountSessionSource(string baseUrl, Func<string?> getToken, Func<Task<string?>> getFreshTokenAsync, HttpMessageHandler? handler = null)
+    public HttpAccountSessionSource(string baseUrl, Func<string?> getToken, Func<Task<string?>> getFreshTokenAsync)
     {
         if (!IsValidUrl(baseUrl))
             throw new ArgumentException("The address of the lobby API must start with https://", nameof(baseUrl));
@@ -48,7 +47,7 @@ public sealed class HttpAccountSessionSource : IAccountSessionSource
         this.getToken = getToken;
         this.getFreshTokenAsync = getFreshTokenAsync;
 
-        handler ??= new HttpClientHandler
+        var handler = new HttpClientHandler
         {
             // A redirect could send the login to another server
             AllowAutoRedirect = false,
