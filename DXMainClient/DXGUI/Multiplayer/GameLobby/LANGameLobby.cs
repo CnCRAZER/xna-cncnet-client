@@ -46,6 +46,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         private const string LAUNCH_GAME_COMMAND = "LAUNCH";
         private const string FILE_HASH_COMMAND = "FHASH";
         private const string DICE_ROLL_COMMAND = "DR";
+        private const string SHARED_COLORS_COMMAND = "CLRS";
         public const string PING = "PING";
 
         public LANGameLobby(WindowManager windowManager, string iniName,
@@ -77,6 +78,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 new ClientStringCommandHandler(LAUNCH_GAME_COMMAND, HandleGameLaunchCommand),
                 new ClientStringCommandHandler(GAME_OPTIONS_COMMAND, HandleGameOptionsMessage),
                 new ClientStringCommandHandler(DICE_ROLL_COMMAND, Client_HandleDiceRoll),
+                new ClientNoParamCommandHandler(SHARED_COLORS_COMMAND, SharedColorsNotification),
                 new ClientNoParamCommandHandler(PING, HandlePing),
             };
 
@@ -150,6 +152,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 return false;
 
             leaving = false;
+            timeSinceLastReceivedCommand = TimeSpan.Zero;
             sessionId++;
             Refresh(isHost);
 
@@ -724,6 +727,14 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
             if (IsHost)
                 BroadcastMessage(GET_READY_COMMAND);
+        }
+
+        protected override void SharedColorsNotification()
+        {
+            base.SharedColorsNotification();
+
+            if (IsHost)
+                BroadcastMessage(SHARED_COLORS_COMMAND, true);
         }
 
         protected override void ClearPingIndicators()

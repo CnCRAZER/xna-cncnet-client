@@ -710,7 +710,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             if (e.Mode != TunnelMode.V3Dynamic && e.Tunnel != null)
             {
                 channel.SendCTCPMessage($"{TunnelNegotiationCommands.ChangeTunnelServer} {e.Tunnel.Address}:{e.Tunnel.Port}",
-                    QueuedMessageType.SYSTEM_MESSAGE, 10);
+                    QueuedMessageType.SYSTEM_MESSAGE, 11);
                 AddNotice(string.Format("Changed the tunnel server to: {0}".L10N("Client:Main:YouChangedTunnel"), e.Tunnel.Name));
                 HandleTunnelServerChange(e.Tunnel);
             }
@@ -853,7 +853,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             sb.Append(";");
             sb.Append(Convert.ToInt32(isCustomPassword));
 
-            channel.SendCTCPMessage(sb.ToString(), QueuedMessageType.GAME_SETTINGS_MESSAGE, 11);
+            channel.SendCTCPMessage(sb.ToString(), QueuedMessageType.SYSTEM_MESSAGE, 11);
         }
 
         private void ApplyGameLobbySettings(string sender, string message)
@@ -923,6 +923,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         {
             base.Clear();
 
+            StopInactiveCheck();
             _negotiator.ClearAll();
             _linkFailures.Clear();
             _allNegotiationsCompleteMessageShown = false;
@@ -975,7 +976,6 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         {
             if (IsHost)
             {
-                StopInactiveCheck();
                 closed = true;
                 BroadcastGame();
             }
@@ -1079,9 +1079,13 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 _negotiator.RemovePlayer(e.UserName);
                 _linkFailures.Remove(e.UserName);
                 Players.RemoveAt(index);
-                CopyPlayerDataToUI();
-                UpdateDiscordPresence();
                 ClearReadyStatuses();
+                CopyPlayerDataToUI();
+
+                if (IsHost)
+                    BroadcastPlayerOptions();
+
+                UpdateDiscordPresence();
                 CheckAutoStartGame();
             }
         }
@@ -1511,7 +1515,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
             int readyState = 0;
 
-            if (chkAutoReady.Checked)
+            if (tunnelErrorMode)
+                readyState = 0;
+            else if (chkAutoReady.Checked)
                 readyState = 2;
             else if (!pInfo.Ready)
                 readyState = 1;
@@ -2073,7 +2079,12 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             sb.Append((int)_tunnelMode);
             sb.Append(ddDifficulty?.SelectedIndex ?? -1);
 
-            channel.SendCTCPMessage(sb.ToString(), QueuedMessageType.GAME_SETTINGS_MESSAGE, 11);
+            // Players clear their ready statuses when they receive this, so it has to be sent
+            // before any player options that are already waiting in the send queue.
+            channel.SendCTCPMessage(sb.ToString(), QueuedMessageType.GAME_SETTINGS_MESSAGE, 12);
+
+            if (Players.Count > 1)
+                BroadcastPlayerOptions();
         }
 
         /// <summary>
@@ -2302,6 +2313,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
             if (newUseDynamic)
             {
+                // The tunnel server of the host is not used in this mode.
+                LeaveTunnelErrorMode();
+
                 foreach (PlayerInfo pInfo in Players)
                 {
                     pInfo.Ping = PingValue.Unknown;
@@ -2382,6 +2396,10 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             base.GameProcessExited();
 
             tunnelHandler.StopGameBridge();
+
+            // The lobby can have been closed during the match.
+            if (Players.Count == 0)
+                return;
 
             channel.SendCTCPMessage("RETURN", QueuedMessageType.SYSTEM_MESSAGE, 20);
             ReturnNotification(ProgramConstants.PLAYERNAME);
@@ -2478,7 +2496,12 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 PlayerInfo pInfo = Players.Find(p => p.Name == pName);
 
                 if (pInfo == null)
+                {
+                    Logger.Log($"NonHostLaunchGameV2: Could not find player {pName} from the start message.");
+                    NotifyStartFailed();
+
                     return;
+                }
 
                 pInfo.Port = port;
                 recentPlayers.Add(pName);
@@ -2806,6 +2829,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             {
                 AddNotice("You've locked the game room.".L10N("Client:Main:RoomLockedByYou"));
                 LockGame();
+
+                // Spectators count as ready in a locked room.
+                CheckAutoStartGame();
             }
             else
             {
@@ -2893,13 +2919,28 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                     "to participate in the match.").L10N("Client:Main:HostInvalidTunnel"),
                     Color.Yellow);
                 UpdateLaunchGameButtonStatus();
+
+                // Players with Auto Accept are still ready for the host.
+                RequestReadyStatus();
+
                 return;
             }
 
-            tunnelErrorMode = false;
             AddNotice(string.Format("The game host has changed the tunnel server to: {0}".L10N("Client:Main:HostChangeTunnel"), tunnel.Name));
             HandleTunnelServerChange(tunnel);
+            LeaveTunnelErrorMode();
+        }
+
+        private void LeaveTunnelErrorMode()
+        {
+            if (!tunnelErrorMode)
+                return;
+
+            tunnelErrorMode = false;
             UpdateLaunchGameButtonStatus();
+
+            if (chkAutoReady.Checked)
+                RequestReadyStatus();
         }
 
         private void AutoSelectBestTunnel()
@@ -2917,7 +2958,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             {
                 AddNotice(string.Format("Auto-selected tunnel: {0} (Ping: {1}ms)".L10N("Client:Main:AutoSelectedTunnel"), bestTunnel.Name, bestTunnel.Ping.Milliseconds));
                 channel.SendCTCPMessage($"{TunnelNegotiationCommands.ChangeTunnelServer} {bestTunnel.Address}:{bestTunnel.Port}",
-                    QueuedMessageType.SYSTEM_MESSAGE, 10);
+                    QueuedMessageType.SYSTEM_MESSAGE, 11);
                 HandleTunnelServerChange(bestTunnel);
             }
         }
@@ -3151,12 +3192,22 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 return;
             }
 
-            if (lastMapSHA1 == sha1)
+            // Only other players keep track of the map in lastMapSHA1.
+            string currentMapSHA1 = IsHost ? Map?.SHA1 : lastMapSHA1;
+
+            if (currentMapSHA1 == sha1)
             {
                 if (!IsHost)
                 {
                     AddNotice(string.Format("{0} has failed to download the map from the CnCNet map database.".L10N("Client:Main:PlayerDownloadMapFailed") + " " +
                         "The host needs to change the map or {0} won't be able to participate in this match.".L10N("Client:Main:HostNeedChangeMapForPlayer"), sender));
+                }
+                else if (Map.Official)
+                {
+                    // Official maps are not downloaded.
+                    AddNotice(string.Format(("{0} doesn't have the map '{1}' on their local installation. " +
+                        "The map needs to be changed or {0} is unable to participate in the match.").L10N("Client:Main:PlayerMissingMap"),
+                        sender, Map.Name));
                 }
                 else
                 {

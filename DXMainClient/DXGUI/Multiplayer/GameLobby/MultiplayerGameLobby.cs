@@ -332,7 +332,10 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             gameSaved = false;
 
             PlayerInfo pInfo = Players.Find(p => p.Name == ProgramConstants.PLAYERNAME);
-            pInfo.IsInGame = false;
+
+            // The player list is empty if the lobby was closed during the match.
+            if (pInfo != null)
+                pInfo.IsInGame = false;
 
             if (UserINISettings.Instance.StopGameLobbyMessageAudio)
                 sndMessageSound.Enabled = true;
@@ -608,11 +611,13 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         /// <summary>
         /// Notifies the host once if the game room can not take in the players
         /// that auto-launch is waiting for, which happens when spectators occupy
-        /// the remaining slots of the room.
+        /// the remaining slots of the room or when the room is locked.
         /// </summary>
         private void NotifyIfAutoLaunchBlocked()
         {
-            if (Players.Count + AIPlayers.Count < MaxPlayerCount)
+            bool isRoomFull = Players.Count + AIPlayers.Count >= MaxPlayerCount;
+
+            if (!isRoomFull && !Locked)
             {
                 autoLaunchBlockedNoticeShown = false;
                 return;
@@ -623,8 +628,11 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
             autoLaunchBlockedNoticeShown = true;
 
-            AddNotice("Auto Launch is waiting for more players, but the game room is already full."
-                .L10N("Client:Main:AutoLaunchRoomFull"), Color.Yellow);
+            string message = isRoomFull
+                ? "Auto Launch is waiting for more players, but the game room is already full.".L10N("Client:Main:AutoLaunchRoomFull")
+                : "Auto Launch is waiting for more players, but the game room is locked.".L10N("Client:Main:AutoLaunchRoomLocked");
+
+            AddNotice(message, Color.Yellow);
             AlertHostOfAutoLaunchProblem();
         }
 
@@ -1322,6 +1330,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
             ClearReadyStatuses();
             CopyPlayerDataToUI();
+            DelayAutoLaunchAfterMapChange();
         }
 
         protected abstract void HostLaunchGame();
@@ -1335,6 +1344,10 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             {
                 base.CopyPlayerDataFromUI(sender, e);
                 BroadcastPlayerOptions();
+
+                // Auto-launch can be waiting for an AI player or for a spectator who joins the match.
+                DelayAutoLaunchAfterMapChange();
+
                 return;
             }
 
@@ -1512,8 +1525,6 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 RequestReadyStatus();
 
             LastMapChangeWasInvalid = resetAutoReady;
-
-            DelayAutoLaunchAfterMapChange();
 
             //if (IsHost)
             //    OnGameOptionChanged();
