@@ -3155,12 +3155,22 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 return;
             }
 
-            if (lastMapSHA1 == sha1)
+            // Only other players keep track of the map in lastMapSHA1.
+            string currentMapSHA1 = IsHost ? Map?.SHA1 : lastMapSHA1;
+
+            if (currentMapSHA1 == sha1)
             {
                 if (!IsHost)
                 {
                     AddNotice(string.Format("{0} has failed to download the map from the CnCNet map database.".L10N("Client:Main:PlayerDownloadMapFailed") + " " +
                         "The host needs to change the map or {0} won't be able to participate in this match.".L10N("Client:Main:HostNeedChangeMapForPlayer"), sender));
+                }
+                else if (Map.Official)
+                {
+                    // Official maps are not downloaded.
+                    AddNotice(string.Format(("{0} doesn't have the map '{1}' on their local installation. " +
+                        "The map needs to be changed or {0} is unable to participate in the match.").L10N("Client:Main:PlayerMissingMap"),
+                        sender, Map.Name));
                 }
                 else
                 {
