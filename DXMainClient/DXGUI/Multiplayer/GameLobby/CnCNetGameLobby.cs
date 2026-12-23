@@ -2487,7 +2487,12 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 PlayerInfo pInfo = Players.Find(p => p.Name == pName);
 
                 if (pInfo == null)
+                {
+                    Logger.Log($"NonHostLaunchGameV2: Could not find player {pName} from the start message.");
+                    NotifyStartFailed();
+
                     return;
+                }
 
                 pInfo.Port = port;
                 recentPlayers.Add(pName);
