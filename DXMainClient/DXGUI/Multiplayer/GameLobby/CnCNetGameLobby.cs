@@ -2810,6 +2810,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             {
                 AddNotice("You've locked the game room.".L10N("Client:Main:RoomLockedByYou"));
                 LockGame();
+
+                // Spectators count as ready in a locked room.
+                CheckAutoStartGame();
             }
             else
             {
