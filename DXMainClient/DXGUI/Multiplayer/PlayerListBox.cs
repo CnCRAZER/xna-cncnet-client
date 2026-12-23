@@ -34,10 +34,7 @@ namespace DTAClient.DXGUI.Multiplayer
 
         public List<ChannelUser> Users;
 
-        /// <summary>
-        /// Gets the nickname of the account that a user is logged in to, or null if there is none.
-        /// Users with an account have an icon after their name.
-        /// </summary>
+        /// <summary>Gets the nickname of the account that a user is logged in to, or null. Users with an account have an icon after their name.</summary>
         public Func<IRCUser, string> FindAccount { get; set; }
 
         private Texture2D adminGameIcon;
@@ -193,23 +190,18 @@ namespace DTAClient.DXGUI.Multiplayer
 
         /// <summary>
         /// Draws the icon of users who are logged in to an account, right after their name.
+        /// Returns the name, shortened if there isn't enough room for it and the icon.
         /// </summary>
-        /// <returns>The name, shortened if there isn't enough room for it and the icon.</returns>
         private string DrawAccountIcon(string name, int x, int y)
         {
             int right = Width - TextBorderDistance - (EnableScrollbar && ScrollBar.IsDrawn() ? ScrollBar.Width : 0);
             int availableWidth = right - x - ACCOUNT_ICON_MARGIN - accountIcon.Width;
-
             string shownName = name;
-            int nameWidth = GetTextWidth(shownName);
 
-            for (int length = name.Length - 1; nameWidth > availableWidth && length > 0; length--)
-            {
+            for (int length = name.Length - 1; GetTextWidth(shownName) > availableWidth && length > 0; length--)
                 shownName = name.Substring(0, length) + "...";
-                nameWidth = GetTextWidth(shownName);
-            }
 
-            DrawTexture(accountIcon, new Rectangle(x + nameWidth + ACCOUNT_ICON_MARGIN, y + (LineHeight - accountIcon.Height) / 2,
+            DrawTexture(accountIcon, new Rectangle(x + GetTextWidth(shownName) + ACCOUNT_ICON_MARGIN, y + (LineHeight - accountIcon.Height) / 2,
                 accountIcon.Width, accountIcon.Height), Color.White);
 
             return shownName;

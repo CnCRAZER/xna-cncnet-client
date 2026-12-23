@@ -6,18 +6,9 @@ The IRC server doesn't know about accounts, and other clients can't be trusted t
 
 ## Turning it on
 
-Set the base URL in `ClientDefinitions.ini`:
+Set the base URL in the `[Settings]` of `ClientDefinitions.ini`, for example `CnCNetLobbyApiUrl=https://example.org/api/v1/lobby`. It's empty by default. The client then sends no requests, shows no checks and doesn't change nicknames.
 
-```ini
-[Settings]
-CnCNetLobbyApiUrl=https://example.org/api/v1/lobby
-```
-
-It's empty by default. The client then sends no requests, shows no checks and doesn't change nicknames.
-
-The URL must start with `https://`, because the requests carry the account login and the client trusts the answers. `http://` works only for a server on the same computer, for testing.
-
-Guests see the checks too. Checking in needs an account login, so it also needs `UseCnCNetAPI=yes`.
+The URL must start with `https://`, because the requests carry the account login and the client trusts the answers. `http://` works only for a server on the same computer, for testing. Guests see the checks too. Checking in needs an account login, so it also needs `UseCnCNetAPI=yes`.
 
 ## How it works
 
@@ -39,14 +30,7 @@ The list of players who are logged in and connected to the lobby. It needs no lo
 ```json
 {
   "refresh_after": 60,
-  "sessions": [
-    {
-      "nick": "ApocTank",
-      "account": "ApocTank",
-      "salt": "9f3a51c2",
-      "hash": "c0c0c4996edffe442c9820092c0b968b"
-    }
-  ]
+  "sessions": [{ "nick": "ApocTank", "account": "ApocTank", "salt": "9f3a51c2", "hash": "c0c0c4996edffe442c9820092c0b968b" }]
 }
 ```
 
@@ -65,21 +49,14 @@ input: 9f3a51c2 apoctank ~YR.a1b2c3 gamesurge-d3a0cd5b.res.example.com
 hash:  c0c0c4996edffe442c9820092c0b968b
 ```
 
-The hash keeps the list from publishing everybody's hostname in plain text. It isn't a secret: anybody in the lobby can see the same details on IRC.
-
-The list can be cached for a few seconds, but not longer. A client that asks early does so because it wants to know about a player who has just joined.
+The hash keeps the list from publishing everybody's hostname in plain text. It isn't a secret: anybody in the lobby can see the same details on IRC. The list can be cached for a few seconds, but not longer. A client that asks early does so because it wants to know about a player who has just joined.
 
 ### `POST {base}/session`
 
 Checks in. It needs the account login as `Authorization: Bearer {token}`, with the token from the ladder API.
 
 ```json
-{
-  "nick": "ApocTank__",
-  "account": "ApocTank",
-  "ident": "~YR.a1b2c3",
-  "host": "gamesurge-d3a0cd5b.res.example.com"
-}
+{ "nick": "ApocTank__", "account": "ApocTank", "ident": "~YR.a1b2c3", "host": "gamesurge-d3a0cd5b.res.example.com" }
 ```
 
 | Answer | Meaning for the client |
@@ -112,11 +89,7 @@ If a guest and a logged-in player want the same nickname, the logged-in player g
 - **The logged-in player** connects as `ApocTank__` while a guest has `ApocTank`. As soon as that nickname is free, their client takes it. The version with one underscore is left for the guest.
 - **The guest's client** sees on the list that `ApocTank` belongs to somebody else in the lobby, changes its nickname to `ApocTank_`, and tells the player why.
 
-This takes a few seconds, or up to a minute if the client has just read the list.
-
-It's not done while the player is in a game room, the LAN lobby or a game, because these keep track of players by nickname. It happens after they leave.
-
-When a logged-in player changes their nickname, the check stays only if the new nickname is their account's or a version of it with underscores.
+This takes a few seconds, or up to a minute if the client has just read the list. It's not done while the player is in a game room, the LAN lobby or a game, because these keep track of players by nickname. It happens after they leave. When a logged-in player changes their nickname, the check stays only if the new nickname is their account's or a version of it with underscores.
 
 ### Limits
 

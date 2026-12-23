@@ -19,27 +19,8 @@ public enum CheckInStatus
     Unavailable
 }
 
-/// <summary>
-/// The server's answer when the client reports its lobby connection.
-/// </summary>
-public sealed class CheckInResult
-{
-    public CheckInResult(CheckInStatus status, string? message = null, TimeSpan? refreshAfter = null, TimeSpan? expiresIn = null)
-    {
-        Status = status;
-        Message = message;
-        RefreshAfter = refreshAfter;
-        ExpiresIn = expiresIn;
-    }
-
-    public CheckInStatus Status { get; }
-
-    /// <summary>The server's explanation for the player, if it sent one.</summary>
-    public string? Message { get; }
-
-    /// <summary>How long to wait before the next check-in, if the server says so.</summary>
-    public TimeSpan? RefreshAfter { get; }
-
-    /// <summary>How long the server lists the connection without another check-in, if it says so.</summary>
-    public TimeSpan? ExpiresIn { get; }
-}
+/// <summary>The server's answer when the client reports its lobby connection.</summary>
+/// <param name="Message">The server's explanation for the player, if it sent one.</param>
+/// <param name="RefreshAfter">How long to wait before the next check-in, if the server says so.</param>
+/// <param name="ExpiresIn">How long the server lists the connection without another check-in, if it says so.</param>
+public sealed record CheckInResult(CheckInStatus Status, string? Message = null, TimeSpan? RefreshAfter = null, TimeSpan? ExpiresIn = null);

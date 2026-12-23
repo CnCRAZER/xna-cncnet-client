@@ -345,8 +345,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
         }
 
         /// <summary>
-        /// Keeps conversations with the person who changed their nickname. Otherwise, the next message
-        /// would go to whoever takes the old nickname.
+        /// Keeps conversations with the person who changed their nickname. Otherwise, the next message would go to whoever takes the old one.
         /// </summary>
         private void ConnectionManager_UserNameChanged(object sender, UserNameChangedEventArgs e)
         {
@@ -382,20 +381,20 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             if (lastConversationPartner == e.OldUserName)
                 lastConversationPartner = newName;
 
+            string selectedName = lbUserList.SelectedItem?.Text;
+
             if (tabControl.SelectedTabIndex == FRIEND_LIST_VIEW_INDEX)
             {
                 // The friend list holds nicknames, so the entry stays and somebody else can be behind it now
                 if (cncnetUserData.IsFriend(e.OldUserName) || cncnetUserData.IsFriend(newName))
-                    RefreshUserList(FriendsListTabSelected, lbUserList.SelectedItem?.Text);
+                    RefreshUserList(FriendsListTabSelected, selectedName);
 
                 return;
             }
 
             if (tabControl.SelectedTabIndex == MESSAGES_INDEX && previousPmUser != null)
             {
-                string selectedUserName = lbUserList.SelectedItem?.Text;
-                RefreshUserList(MessagesTabSelected, selectedUserName == e.OldUserName ? newName : selectedUserName);
-
+                RefreshUserList(MessagesTabSelected, selectedName == e.OldUserName ? newName : selectedName);
                 return;
             }
 
@@ -411,16 +410,13 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
                 lbMessages.AddMessage(renameMessage);
         }
 
-        /// <summary>
-        /// Fills the user list again and keeps the message that the user is writing.
-        /// </summary>
+        /// <summary>Fills the user list again and keeps the message that the user is writing.</summary>
         private void RefreshUserList(Action addUsers, string selectedUserName)
         {
             string messageText = tbMessageInput.Text;
 
             // Without this, the messages wouldn't be shown again if the selected user stays at the same position
             lbUserList.SelectedIndex = -1;
-
             lbUserList.Clear();
             addUsers();
             lbUserList.SelectedIndex = lbUserList.Items.FindIndex(item => item.Text == selectedUserName);
