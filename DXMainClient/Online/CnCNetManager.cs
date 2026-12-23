@@ -1,15 +1,19 @@
-﻿using ClientCore;
-using DTAClient.Domain.Multiplayer.CnCNet;
-using DTAClient.Online.EventArguments;
-using ClientCore.Extensions;
-using Microsoft.Xna.Framework;
-using Rampastring.Tools;
-using Rampastring.XNAUI;
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
-using System.Text;
+
+using ClientCore;
+using ClientCore.CnCNetAccounts;
+using ClientCore.Extensions;
+
+using DTAClient.Domain.Multiplayer.CnCNet;
+using DTAClient.Online.EventArguments;
+
+using Microsoft.Xna.Framework;
+
+using Rampastring.Tools;
+using Rampastring.XNAUI;
 
 namespace DTAClient.Online
 {
@@ -41,6 +45,23 @@ namespace DTAClient.Online
         public event EventHandler ReconnectAttempt;
         public event EventHandler Disconnected;
         public event EventHandler Connected;
+
+        /// <summary>
+        /// Raised when the server confirms that the local user joined a channel. Their ident and hostname are then the ones that others see.
+        /// </summary>
+        public event EventHandler<UserEventArgs> LocalUserJoined;
+
+        /// <summary>
+        /// Raised when the server confirms that the local user is no longer in a channel. We usually forget a game room's channel
+        /// before that, when we ask the server to leave it.
+        /// </summary>
+        public event EventHandler LocalUserLeft;
+
+        /// <summary>Raised when any user we can see has changed their nickname, including the local user.</summary>
+        public event EventHandler<UserNameChangedEventArgs> UserNameChanged;
+
+        /// <summary>Raised when the server refuses the nickname from <see cref="ChangeNickname"/> because somebody has it.</summary>
+        public event EventHandler<UserNameEventArgs> NicknameRefused;
 
         public event EventHandler<UserEventArgs> UserAdded;
         public event EventHandler<UserEventArgs> UserGameIndexUpdated;
@@ -91,6 +112,24 @@ namespace DTAClient.Online
         {
             get { return connected; }
         }
+
+        /// <summary>Whether the server has accepted our nickname since we connected.</summary>
+        private bool isRegistered;
+
+        /// <summary>The channels of game rooms that the local user is in according to the server.</summary>
+        private readonly HashSet<string> joinedGameRooms = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Whether the local user is in a game room, is joining one, or has left one and the server hasn't confirmed that yet.</summary>
+        public bool IsInGameRoom => joinedGameRooms.Count > 0 || channels.Exists(channel => !channel.Persistent);
+
+        /// <summary>Whether the LAN lobby is open. A connection attempt that was already running can still succeed then.</summary>
+        public bool IsInLanMode { get; set; }
+
+        /// <summary>
+        /// Whether the local user's nickname belongs to their account, so that a guest who uses it has to give it up. The guest's client
+        /// adds one underscore to it then. That version has to be free, so we skip it if the nickname is in use when we connect.
+        /// </summary>
+        public bool HasAccountNickname { get; set; }
 
         public bool IsAttemptingConnection
         {
@@ -164,7 +203,7 @@ namespace DTAClient.Online
             if (channel.Persistent)
                 throw new ArgumentException("Persistent channels cannot be removed.".L10N("Client:Main:PersistentChannelRemove"), "channel");
 
-            channels.Remove(channel);
+            ForgetChannel(channel);
         }
 
         public IRCColor[] GetIRCColors()
@@ -177,7 +216,7 @@ namespace DTAClient.Online
             connection.QueueMessage(QueuedMessageType.SYSTEM_MESSAGE, 10, "PART " + channel.ChannelName);
 
             if (!channel.Persistent)
-                channels.Remove(channel);
+                ForgetChannel(channel);
         }
 
         public void SetMainChannel(Channel channel)
@@ -231,6 +270,8 @@ namespace DTAClient.Online
 
             if (channel != null)
                 channel.OnChannelFull();
+
+            RemoveRefusedRoom(channel);
         }
 
         public void OnTargetChangeTooFast(string channelName, string message)
@@ -244,6 +285,8 @@ namespace DTAClient.Online
 
             if (channel != null)
                 channel.OnTargetChangeTooFast(message);
+
+            RemoveRefusedRoom(channel);
         }
 
         public void OnChannelInviteOnly(string channelName)
@@ -257,6 +300,8 @@ namespace DTAClient.Online
 
             if (channel != null)
                 channel.OnInviteOnlyOnJoin();
+
+            RemoveRefusedRoom(channel);
         }
 
         public void OnChannelModesChanged(string userName, string channelName, string modeString, List<string> modeParameters)
@@ -312,7 +357,7 @@ namespace DTAClient.Online
                             ChannelUser vUser = channel.Users.Find(vParam);
                             if (vUser == null)
                                 break;
-                            vUser.IRCUser.HasVoice = addMode;
+                            vUser.HasVoice = addMode;
                             if (channel.IsChatChannel)
                                 channel.Users.Reinsert(vParam);
                             break;
@@ -433,6 +478,8 @@ namespace DTAClient.Online
         private void DoConnected()
         {
             connected = true;
+            isRegistered = false;
+            joinedGameRooms.Clear();
             Connected?.Invoke(this, EventArgs.Empty);
             MainChannel.AddMessage(new ChatMessage("Connection to CnCNet established.".L10N("Client:Main:ConnectToCncNetSuccess")));
         }
@@ -483,6 +530,10 @@ namespace DTAClient.Online
         /// </summary>
         public void Connect()
         {
+            // Avoid double-connects
+            if (IsConnected || IsAttemptingConnection)
+                return;
+
             disconnect = false;
             MainChannel.AddMessage(new ChatMessage("Connecting to CnCNet...".L10N("Client:Main:ConnectingToCncNet")));
             connection.ConnectAsync();
@@ -549,6 +600,8 @@ namespace DTAClient.Online
             var channel = FindChannel(channelName);
             if (channel != null)
                 channel.OnInvalidJoinPassword();
+
+            RemoveRefusedRoom(channel);
         }
 
         public void OnNoticeMessageParsed(string notice, string userName)
@@ -613,9 +666,6 @@ namespace DTAClient.Online
         {
             Channel channel = FindChannel(channelName);
 
-            if (channel == null)
-                return;
-
             bool isAdmin = false;
             string name = userName;
 
@@ -625,6 +675,12 @@ namespace DTAClient.Online
                 name = userName.Remove(0, 1);
             }
 
+            if (name == ProgramConstants.PLAYERNAME && channel?.Persistent != true)
+                joinedGameRooms.Add(channelName);
+
+            if (channel == null)
+                return;
+
             IRCUser ircUser = null;
 
             // Check if we already know this user from another channel
@@ -633,32 +689,39 @@ namespace DTAClient.Online
             {
                 if (user.Name == name)
                 {
-                    ircUser = (IRCUser)user.Clone();
+                    ircUser = user;
                     break;
                 }
             }
 
             // If we don't know the user, create a new one
-            if (ircUser == null)
+            bool isNewUser = ircUser == null;
+            ircUser ??= new IRCUser(name);
+
+            // The server states who joined, so never keep an older ident or hostname: somebody else could have used this name before
+            ircUser.Ident = userAddress.Split('@')[0];
+            ircUser.Hostname = host;
+
+            string[] parts = ircUser.Ident.Split('.');
+            if (parts.Length > 1)
             {
-                string identifier = userAddress.Split('@')[0];
-                string[] parts = identifier.Split('.');
-                ircUser = new IRCUser(name, identifier, host);
-
-                if (parts.Length > 1)
-                {
-                    ircUser.GameID = gameCollection.GameList.FindIndex(g => g.InternalName.ToUpper() == parts[0].Replace("~", string.Empty));
-                }
-
-                AddUserToGlobalUserList(ircUser);
+                int gameIndex = gameCollection.GameList.FindIndex(g => g.InternalName.ToUpper() == parts[0].Replace("~", string.Empty));
+                if (gameIndex != -1)
+                    ircUser.GameID = gameIndex;
             }
+
+            if (isNewUser)
+                AddUserToGlobalUserList(ircUser);
 
             var channelUser = new ChannelUser(ircUser);
             channelUser.IsAdmin = isAdmin;
             channelUser.IsFriend = cncNetUserData.IsFriend(channelUser.IRCUser.Name);
 
-            ircUser.Channels.Add(channelName);
+            AddChannelToUser(ircUser, channel);
             channel.OnUserJoined(channelUser);
+
+            if (name == ProgramConstants.PLAYERNAME)
+                LocalUserJoined?.Invoke(this, new UserEventArgs(ircUser));
 
             //UserJoinedChannel?.Invoke(this, new ChannelUserEventArgs(channelName, userName));
         }
@@ -711,27 +774,8 @@ namespace DTAClient.Online
         private void DoUserKicked(string channelName, string userName)
         {
             Channel channel = FindChannel(channelName);
-
-            if (channel == null)
-                return;
-
-            channel.OnUserKicked(userName);
-
-            if (userName == ProgramConstants.PLAYERNAME)
-            {
-                channel.Users.DoForAllUsers(user =>
-                {
-                    RemoveChannelFromUser(user.IRCUser.Name, channelName);
-                });
-
-                if (!channel.Persistent)
-                    channels.Remove(channel);
-
-                channel.ClearUsers();
-                return;
-            }
-
-            RemoveChannelFromUser(userName, channelName);
+            channel?.OnUserKicked(userName);
+            RemoveUserFromChannel(userName, channelName, channel);
         }
 
         public void OnUserLeftChannel(string channelName, string userName)
@@ -743,28 +787,56 @@ namespace DTAClient.Online
         private void DoUserLeftChannel(string channelName, string userName)
         {
             Channel channel = FindChannel(channelName);
+            channel?.OnUserLeft(userName);
+            RemoveUserFromChannel(userName, channelName, channel);
+        }
 
-            if (channel == null)
-                return;
-
-            channel.OnUserLeft(userName);
-
-            if (userName == ProgramConstants.PLAYERNAME)
+        private void RemoveUserFromChannel(string userName, string channelName, Channel channel)
+        {
+            if (userName != ProgramConstants.PLAYERNAME)
             {
-                channel.Users.DoForAllUsers(user =>
-                {
-                    RemoveChannelFromUser(user.IRCUser.Name, channelName);
-                });
-
-                if (!channel.Persistent)
-                    channels.Remove(channel);
-
-                channel.ClearUsers();
+                if (channel != null)
+                    RemoveChannelFromUser(userName, channel.ChannelName);
 
                 return;
             }
 
-            RemoveChannelFromUser(userName, channelName);
+            joinedGameRooms.Remove(channelName);
+
+            if (channel != null)
+            {
+                ForgetChannel(channel);
+                channel.ClearUsers();
+            }
+
+            LocalUserLeft?.Invoke(this, EventArgs.Empty);
+        }
+
+        private static void AddChannelToUser(IRCUser user, Channel channel)
+        {
+            if (!user.Channels.Contains(channel.ChannelName))
+                user.Channels.Add(channel.ChannelName);
+        }
+
+        /// <summary>
+        /// Removes a channel that the local user is no longer in from all users in the global user list, and the users that we no longer
+        /// share a channel with. We don't see them quit or change their name anymore, so what we know about them would go out of date.
+        /// </summary>
+        private void ForgetChannel(Channel channel)
+        {
+            for (int i = userList.Count - 1; i >= 0; i--)
+            {
+                IRCUser user = userList[i];
+
+                if (user.Channels.Remove(channel.ChannelName) && user.Channels.Count == 0)
+                {
+                    userList.RemoveAt(i);
+                    UserRemoved?.Invoke(this, new UserNameIndexEventArgs(i, user.Name));
+                }
+            }
+
+            if (!channel.Persistent)
+                channels.Remove(channel);
         }
 
         /// <summary>
@@ -833,10 +905,12 @@ namespace DTAClient.Online
                     userList.Add(ircUser);
                 }
 
+                AddChannelToUser(ircUser, channel);
+
                 var channelUser = new ChannelUser(ircUser);
                 channelUser.IsAdmin = isAdmin;
                 channelUser.IsFriend = cncNetUserData.IsFriend(channelUser.IRCUser.Name);
-                channelUser.IRCUser.HasVoice = hasVoice;
+                channelUser.HasVoice = hasVoice;
 
                 channelUserList.Add(channelUser);
             }
@@ -891,6 +965,8 @@ namespace DTAClient.Online
 
         private void DoWelcomeMessageReceived(string message)
         {
+            isRegistered = true;
+
             channels.ForEach(ch => ch.AddMessage(new ChatMessage(message)));
 
             WelcomeMessageReceived?.Invoke(this, new ServerMessageEventArgs(message));
@@ -906,32 +982,27 @@ namespace DTAClient.Online
         {
             WhoReplyReceived?.Invoke(this, new WhoEventArgs(ident, userName, extraInfo));
 
-            string[] eInfoParts = extraInfo.Split(' ');
-
-            int gameIndex = -1;
-            if (eInfoParts.Length > 2)
-            {
-                string gameName = eInfoParts[2];
-
-                gameIndex = gameCollection.GetGameIndexFromInternalName(gameName);
-
-                if (gameIndex == -1)
-                    return;
-            }
-
+            // Users choose the extra info themselves, so it must not decide whether we learn who they are
             var user = userList.Find(u => u.Name == userName);
             if (user != null)
             {
-                user.GameID = gameIndex;
                 user.Ident = ident;
                 user.Hostname = hostName;
-
-                if (gameIndex != -1)
-                {
-                    channels.ForEach(ch => ch.UpdateGameIndexForUser(userName));
-                    UserGameIndexUpdated?.Invoke(this, new UserEventArgs(user));
-                }
             }
+
+            string[] eInfoParts = extraInfo.Split(' ');
+
+            // A reply to WHOIS has no game in it
+            if (user == null || eInfoParts.Length <= 2)
+                return;
+
+            int gameIndex = gameCollection.GetGameIndexFromInternalName(eInfoParts[2]);
+            if (gameIndex == -1)
+                return;
+
+            user.GameID = gameIndex;
+            channels.ForEach(ch => ch.UpdateGameIndexForUser(userName));
+            UserGameIndexUpdated?.Invoke(this, new UserEventArgs(user));
         }
 
         public bool GetDisconnectStatus()
@@ -939,49 +1010,52 @@ namespace DTAClient.Online
             return disconnect;
         }
 
-        public void OnNameAlreadyInUse()
+        public void OnNameAlreadyInUse(string name)
         {
-            wm.AddCallback(new Action(DoNameAlreadyInUse), null);
+            wm.AddCallback(new Action<string>(DoNameAlreadyInUse), name);
         }
 
         /// <summary>
         /// Handles situations when the requested name is already in use by another
-        /// IRC user. Adds additional underscores to the name or replaces existing
+        /// IRC user. When connecting, adds additional underscores to the name or replaces existing
         /// characters with underscores.
         /// </summary>
-        private void DoNameAlreadyInUse()
+        private void DoNameAlreadyInUse(string name)
         {
-            var charList = ProgramConstants.PLAYERNAME.ToList();
-            int maxNameLength = ClientConfiguration.Instance.MaxNameLength;
-
-            if (charList.Count < maxNameLength)
-                charList.Add('_');
-            else
+            // We still have our old nickname
+            if (isRegistered)
             {
-                int lastNonUnderscoreIndex = charList.FindLastIndex(c => c != '_');
-
-                if (lastNonUnderscoreIndex == -1)
-                {
-                    MainChannel.AddMessage(new ChatMessage(Color.White,
-                        "Your nickname is invalid or already in use. Please change your nickname in the login screen.".L10N("Client:Main:PickAnotherNickName")));
-                    UserINISettings.Instance.SkipConnectDialog.Value = false;
-                    Disconnect();
-                    return;
-                }
-
-                charList[lastNonUnderscoreIndex] = '_';
+                NicknameRefused?.Invoke(this, new UserNameEventArgs(name));
+                return;
             }
 
-            var sb = new StringBuilder();
-            foreach (char c in charList)
-                sb.Append(c);
+            int maxNameLength = ClientConfiguration.Instance.MaxNameLength;
+            string newName = NicknamePriority.AddUnderscore(ProgramConstants.PLAYERNAME, maxNameLength);
+
+            if (newName != null && HasAccountNickname && ProgramConstants.PLAYERNAME == UserINISettings.Instance.PlayerName)
+                newName = NicknamePriority.AddUnderscore(newName, maxNameLength);
+
+            if (newName == null)
+            {
+                MainChannel.AddMessage(new ChatMessage(Color.White,
+                    "Your nickname is invalid or already in use. Please change your nickname in the login screen.".L10N("Client:Main:PickAnotherNickName")));
+                UserINISettings.Instance.SkipConnectDialog.Value = false;
+                Disconnect();
+                return;
+            }
 
             MainChannel.AddMessage(new ChatMessage(Color.White,
-                string.Format("Your name is already in use. Retrying with {0}...".L10N("Client:Main:NameInUseRetry"), sb.ToString())));
+                string.Format("Your name is already in use. Retrying with {0}...".L10N("Client:Main:NameInUseRetry"), newName)));
 
-            ProgramConstants.PLAYERNAME = sb.ToString();
+            ProgramConstants.PLAYERNAME = newName;
             connection.ChangeNickname();
         }
+
+        /// <summary>
+        /// Asks the server for another nickname while we're connected. <see cref="ProgramConstants.PLAYERNAME"/> changes when it confirms that.
+        /// </summary>
+        public void ChangeNickname(string nickname)
+            => SendCustomMessage(new QueuedMessage("NICK " + nickname, QueuedMessageType.INSTANT_MESSAGE, 0));
 
         public void OnBannedFromChannel(string channelName)
         {
@@ -991,6 +1065,17 @@ namespace DTAClient.Online
         private void DoBannedFromChannel(string channelName)
         {
             BannedFromChannel?.Invoke(this, new ChannelEventArgs(channelName));
+
+            RemoveRefusedRoom(FindChannel(channelName));
+        }
+
+        /// <summary>
+        /// Removes a game room that the server didn't let us into. The lobby only does this for rooms of new games that somebody else hosts.
+        /// </summary>
+        private void RemoveRefusedRoom(Channel channel)
+        {
+            if (channel != null && !channel.Persistent && !joinedGameRooms.Contains(channel.ChannelName))
+                ForgetChannel(channel);
         }
 
         public void OnUserNicknameChange(string oldNickname, string newNickname)
@@ -998,6 +1083,13 @@ namespace DTAClient.Online
 
         private void DoUserNicknameChange(string oldNickname, string newNickname)
         {
+            // Some servers send this when they refuse a change
+            if (oldNickname == newNickname)
+                return;
+
+            if (oldNickname == ProgramConstants.PLAYERNAME)
+                ProgramConstants.PLAYERNAME = newNickname;
+
             IRCUser user = userList.Find(u => u.Name.ToUpper() == oldNickname.ToUpper());
             if (user == null)
             {
@@ -1012,7 +1104,10 @@ namespace DTAClient.Online
             // since it removes them by userList index and rebuilds that list when a user is added, not on a re-sort.
             userListNeedsSort = true;
 
-            channels.ForEach(ch => ch.OnUserNameChanged(realOldNickname, newNickname));
+            bool isFriend = cncNetUserData.IsFriend(newNickname);
+            channels.ForEach(ch => ch.OnUserNameChanged(realOldNickname, newNickname, isFriend));
+
+            UserNameChanged?.Invoke(this, new UserNameChangedEventArgs(realOldNickname, user));
         }
 
         public void OnServerLatencyTested(int candidateCount, int closerCount)

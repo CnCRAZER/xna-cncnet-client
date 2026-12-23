@@ -217,6 +217,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             privateMessageHandler.PrivateMessageReceived += PrivateMessageHandler_PrivateMessageReceived;
             connectionManager.UserAdded += ConnectionManager_UserAdded;
             connectionManager.UserRemoved += ConnectionManager_UserRemoved;
+            connectionManager.UserNameChanged += ConnectionManager_UserNameChanged;
             connectionManager.UserGameIndexUpdated += ConnectionManager_UserGameIndexUpdated;
 
             sndMessageSound = new EnhancedSoundEffect("message.wav", 0.0, 0.0, ClientConfiguration.Instance.SoundMessageCooldown);
@@ -341,6 +342,86 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// Keeps conversations with the person who changed their nickname. Otherwise, the next message would go to whoever takes the old one.
+        /// </summary>
+        private void ConnectionManager_UserNameChanged(object sender, UserNameChangedEventArgs e)
+        {
+            string newName = e.User.Name;
+
+            var renameMessage = new ChatMessage(Color.White,
+                string.Format("{0} is now known as {1}.".L10N("Client:Main:PlayerNowKnownAs"), e.OldUserName, newName));
+
+            PrivateMessageUser pmUser = privateMessageUsers.Find(u => u.IrcUser == e.User || u.IrcUser.Name == e.OldUserName);
+
+            // This window finds conversations by nickname, so there can only be one for each
+            PrivateMessageUser previousPmUser = privateMessageUsers.Find(u => u != pmUser && u.IrcUser.Name == newName);
+
+            if (pmUser != null)
+            {
+                if (previousPmUser != null)
+                {
+                    pmUser.Messages.InsertRange(0, previousPmUser.Messages);
+                    privateMessageUsers.Remove(previousPmUser);
+                }
+
+                pmUser.IrcUser = e.User;
+                pmUser.Messages.Add(renameMessage);
+            }
+            else if (previousPmUser != null)
+            {
+                previousPmUser.IrcUser = e.User;
+            }
+
+            if (lastReceivedPMSender == e.OldUserName)
+                lastReceivedPMSender = newName;
+
+            if (lastConversationPartner == e.OldUserName)
+                lastConversationPartner = newName;
+
+            string selectedName = lbUserList.SelectedItem?.Text;
+
+            if (tabControl.SelectedTabIndex == FRIEND_LIST_VIEW_INDEX)
+            {
+                // The friend list holds nicknames, so the entry stays and somebody else can be behind it now
+                if (cncnetUserData.IsFriend(e.OldUserName) || cncnetUserData.IsFriend(newName))
+                    RefreshUserList(FriendsListTabSelected, selectedName);
+
+                return;
+            }
+
+            if (tabControl.SelectedTabIndex == MESSAGES_INDEX && previousPmUser != null)
+            {
+                RefreshUserList(MessagesTabSelected, selectedName == e.OldUserName ? newName : selectedName);
+                return;
+            }
+
+            XNAListBoxItem lbItem = lbUserList.Items.Find(item => item.Text == e.OldUserName);
+
+            if (lbItem == null)
+                return;
+
+            lbItem.Text = newName;
+            lbItem.Tag = e.User;
+
+            if (lbItem == lbUserList.SelectedItem && pmUser != null)
+                lbMessages.AddMessage(renameMessage);
+        }
+
+        /// <summary>Fills the user list again and keeps the message that the user is writing.</summary>
+        private void RefreshUserList(Action addUsers, string selectedUserName)
+        {
+            string messageText = tbMessageInput.Text;
+
+            // Without this, the messages wouldn't be shown again if the selected user stays at the same position
+            lbUserList.SelectedIndex = -1;
+            lbUserList.Clear();
+            addUsers();
+            lbUserList.SelectedIndex = lbUserList.Items.FindIndex(item => item.Text == selectedUserName);
+
+            tbMessageInput.Text = messageText;
         }
 
         private void RefreshAllUsers()

@@ -18,7 +18,7 @@ namespace DTAClient.Online
 
         public bool IsFriend { get; set; }
         
-        public bool HasVoice => IRCUser.HasVoice;
+        public bool HasVoice { get; set; }
 
         public static int ChannelUserComparison(ChannelUser u1, ChannelUser u2)
         {

@@ -51,7 +51,7 @@ namespace DTAClient.Online
 
         void OnErrorReceived(string errorMessage);
 
-        void OnNameAlreadyInUse();
+        void OnNameAlreadyInUse(string name);
 
         void OnBannedFromChannel(string channelName);
 

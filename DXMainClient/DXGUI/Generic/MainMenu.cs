@@ -637,6 +637,7 @@ namespace DTAClient.DXGUI.Generic
         private void LanLobby_Exited(object sender, EventArgs e)
         {
             topBar.SetLanMode(false);
+            connectionManager.IsInLanMode = false;
 
             if (UserINISettings.Instance.AutomaticCnCNetLogin)
                 connectionManager.Connect();
@@ -1042,6 +1043,7 @@ namespace DTAClient.DXGUI.Generic
                 connectionManager.Disconnect();
 
             topBar.SetLanMode(true);
+            connectionManager.IsInLanMode = true;
         }
 
         private void BtnCnCNet_LeftClick(object sender, EventArgs e) => topBar.SwitchToSecondary();

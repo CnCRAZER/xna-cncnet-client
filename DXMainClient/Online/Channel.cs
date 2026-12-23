@@ -124,7 +124,9 @@ namespace DTAClient.Online
                     string.Format("{0} has joined {1}.".L10N("Client:Main:PlayerJoinChannel"), user.IRCUser.Name, UIName)));
             }
 
-            if (ClientConfiguration.Instance.ClientGameType != ClientType.YR)
+            // The details from the server also tell which players are logged in to an account
+            if (ClientConfiguration.Instance.ClientGameType != ClientType.YR
+                || !string.IsNullOrEmpty(ClientConfiguration.Instance.CnCNetLobbyApiUrl))
             {
                 if (Persistent && IsChatChannel && user.IRCUser.Name == ProgramConstants.PLAYERNAME)
                     RequestUserInfo();
@@ -143,9 +145,10 @@ namespace DTAClient.Online
                 }
                 else if (IsChatChannel)
                 {
-                    if (existingUser.IsAdmin != user.IsAdmin)
+                    if (existingUser.IsAdmin != user.IsAdmin || existingUser.HasVoice != user.HasVoice)
                     {
                         existingUser.IsAdmin = user.IsAdmin;
+                        existingUser.HasVoice = user.HasVoice;
                         existingUser.IsFriend = user.IsFriend;
 
                         // Note: IUserCollection.Reinsert() is not guaranteed to be implemented, unless it is a SortedUserCollection
@@ -218,13 +221,14 @@ namespace DTAClient.Online
                 UserGameIndexUpdated?.Invoke(this, new ChannelUserEventArgs(user));
         }
 
-        public void OnUserNameChanged(string oldUserName, string newUserName)
+        public void OnUserNameChanged(string oldUserName, string newUserName, bool isFriend)
         {
             var user = users.Find(oldUserName);
             if (user != null)
             {
                 users.Remove(oldUserName);
                 RemoveStaleUser(newUserName);
+                user.IsFriend = isFriend; // The friend list holds nicknames
                 users.Add(newUserName, user);
                 UserNameChanged?.Invoke(this, new UserNameChangedEventArgs(oldUserName, user.IRCUser));
             }
