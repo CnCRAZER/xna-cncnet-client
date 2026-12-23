@@ -710,7 +710,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             if (e.Mode != TunnelMode.V3Dynamic && e.Tunnel != null)
             {
                 channel.SendCTCPMessage($"{TunnelNegotiationCommands.ChangeTunnelServer} {e.Tunnel.Address}:{e.Tunnel.Port}",
-                    QueuedMessageType.SYSTEM_MESSAGE, 10);
+                    QueuedMessageType.SYSTEM_MESSAGE, 11);
                 AddNotice(string.Format("Changed the tunnel server to: {0}".L10N("Client:Main:YouChangedTunnel"), e.Tunnel.Name));
                 HandleTunnelServerChange(e.Tunnel);
             }
@@ -1511,7 +1511,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
             int readyState = 0;
 
-            if (chkAutoReady.Checked)
+            if (tunnelErrorMode)
+                readyState = 0;
+            else if (chkAutoReady.Checked)
                 readyState = 2;
             else if (!pInfo.Ready)
                 readyState = 1;
@@ -2302,6 +2304,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
             if (newUseDynamic)
             {
+                // The tunnel server of the host is not used in this mode.
+                LeaveTunnelErrorMode();
+
                 foreach (PlayerInfo pInfo in Players)
                 {
                     pInfo.Ping = PingValue.Unknown;
@@ -2900,13 +2905,28 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                     "to participate in the match.").L10N("Client:Main:HostInvalidTunnel"),
                     Color.Yellow);
                 UpdateLaunchGameButtonStatus();
+
+                // Players with Auto Accept are still ready for the host.
+                RequestReadyStatus();
+
                 return;
             }
 
-            tunnelErrorMode = false;
             AddNotice(string.Format("The game host has changed the tunnel server to: {0}".L10N("Client:Main:HostChangeTunnel"), tunnel.Name));
             HandleTunnelServerChange(tunnel);
+            LeaveTunnelErrorMode();
+        }
+
+        private void LeaveTunnelErrorMode()
+        {
+            if (!tunnelErrorMode)
+                return;
+
+            tunnelErrorMode = false;
             UpdateLaunchGameButtonStatus();
+
+            if (chkAutoReady.Checked)
+                RequestReadyStatus();
         }
 
         private void AutoSelectBestTunnel()
@@ -2924,7 +2944,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             {
                 AddNotice(string.Format("Auto-selected tunnel: {0} (Ping: {1}ms)".L10N("Client:Main:AutoSelectedTunnel"), bestTunnel.Name, bestTunnel.Ping.Milliseconds));
                 channel.SendCTCPMessage($"{TunnelNegotiationCommands.ChangeTunnelServer} {bestTunnel.Address}:{bestTunnel.Port}",
-                    QueuedMessageType.SYSTEM_MESSAGE, 10);
+                    QueuedMessageType.SYSTEM_MESSAGE, 11);
                 HandleTunnelServerChange(bestTunnel);
             }
         }
