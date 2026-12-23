@@ -859,7 +859,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             sb.Append(";");
             sb.Append(Convert.ToInt32(isCustomPassword));
 
-            channel.SendCTCPMessage(sb.ToString(), QueuedMessageType.GAME_SETTINGS_MESSAGE, 11);
+            channel.SendCTCPMessage(sb.ToString(), QueuedMessageType.GAME_LOBBY_SETTINGS_MESSAGE, 11);
         }
 
         private void ApplyGameLobbySettings(string sender, string message)
@@ -929,6 +929,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         {
             base.Clear();
 
+            StopInactiveCheck();
             _negotiator.ClearAll();
             _linkFailures.Clear();
             _allNegotiationsCompleteMessageShown = false;
@@ -982,7 +983,6 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             if (IsHost)
             {
                 CancelLaunchCountdown(LaunchCancelReason.PlayerLeft);
-                StopInactiveCheck();
                 closed = true;
                 BroadcastGame();
             }
@@ -2461,6 +2461,10 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
             tunnelHandler.StopGameBridge();
 
+            // The lobby can have been closed by a connection loss during the match.
+            if (Players.Count == 0)
+                return;
+
             channel.SendCTCPMessage("RETURN", QueuedMessageType.SYSTEM_MESSAGE, 20);
             ReturnNotification(ProgramConstants.PLAYERNAME);
 
@@ -2884,6 +2888,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             {
                 AddNotice("You've locked the game room.".L10N("Client:Main:RoomLockedByYou"));
                 LockGame();
+
+                // Spectators count as ready in a locked room.
+                CheckAutoStartGame();
             }
             else
             {
@@ -3229,12 +3236,22 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 return;
             }
 
-            if (lastMapSHA1 == sha1)
+            // Only other players keep track of the map in lastMapSHA1.
+            string currentMapSHA1 = IsHost ? Map?.SHA1 : lastMapSHA1;
+
+            if (currentMapSHA1 == sha1)
             {
                 if (!IsHost)
                 {
                     AddNotice(string.Format("{0} has failed to download the map from the CnCNet map database.".L10N("Client:Main:PlayerDownloadMapFailed") + " " +
                         "The host needs to change the map or {0} won't be able to participate in this match.".L10N("Client:Main:HostNeedChangeMapForPlayer"), sender));
+                }
+                else if (Map.Official)
+                {
+                    // Official maps are not downloaded.
+                    AddNotice(string.Format(("{0} doesn't have the map '{1}' on their local installation. " +
+                        "The map needs to be changed or {0} is unable to participate in the match.").L10N("Client:Main:PlayerMissingMap"),
+                        sender, Map.Name));
                 }
                 else
                 {

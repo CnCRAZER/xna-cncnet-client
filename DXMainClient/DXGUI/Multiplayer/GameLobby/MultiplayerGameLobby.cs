@@ -357,7 +357,10 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             gameSaved = false;
 
             PlayerInfo pInfo = Players.Find(p => p.Name == ProgramConstants.PLAYERNAME);
-            pInfo.IsInGame = false;
+
+            // The player list is empty if the lobby was closed during the match.
+            if (pInfo != null)
+                pInfo.IsInGame = false;
 
             if (UserINISettings.Instance.StopGameLobbyMessageAudio)
                 sndMessageSound.Enabled = true;
@@ -548,7 +551,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
             AnnounceAutoLaunchTarget();
 
-            // Give the other players time to react to a newly selected map
+            // Give the other players time to react to a change made by the host
             // or a cancelled launch. The check is run again when the delay ends.
             if (autoLaunchDelayActive)
                 return;
@@ -685,9 +688,10 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         }
 
         /// <summary>
-        /// Holds auto-launch back for a few seconds after the host selects a map,
-        /// so that players without the map can report it before the game starts,
-        /// or after a launch is cancelled. Each further call restarts the delay.
+        /// Makes auto-launch check the lobby again after a few seconds, and holds it back until then.
+        /// This is used after the host changes the map, the game options or the players, so that for example
+        /// players without the map can report it before the game starts, and after a launch is cancelled.
+        /// Each further call restarts the delay.
         /// </summary>
         private void DelayAutoLaunch()
         {
@@ -1561,6 +1565,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
             ClearReadyStatuses();
             CopyPlayerDataToUI();
+            DelayAutoLaunch();
         }
 
         protected override void ClearReadyStatuses(bool resetAutoReady = false)
@@ -1590,6 +1595,10 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             {
                 base.CopyPlayerDataFromUI(sender, e);
                 BroadcastPlayerOptions();
+
+                // Auto-launch can be waiting for an AI player or for a spectator who joins the match.
+                DelayAutoLaunch();
+
                 return;
             }
 
