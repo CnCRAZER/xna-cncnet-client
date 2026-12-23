@@ -1,17 +1,4 @@
-﻿using ClientCore;
-using ClientGUI;
-using DTAClient.Domain.Multiplayer;
-using DTAClient.Domain.Multiplayer.CnCNet;
-using DTAClient.DXGUI.Generic;
-using DTAClient.DXGUI.Multiplayer.GameLobby;
-using DTAClient.Online;
-using DTAClient.Online.EventArguments;
-using DTAClient.DXGUI.Multiplayer.GameLobby.CommandHandlers;
-using Microsoft.Xna.Framework.Graphics;
-using Rampastring.Tools;
-using Rampastring.XNAUI;
-using Rampastring.XNAUI.XNAControls;
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -19,11 +6,32 @@ using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
-using ClientCore.Sorting;
+
+using ClientCore;
+using ClientCore.CnCNetAccounts;
 using ClientCore.Extensions;
 using ClientCore.I18N;
 using ClientCore.Launch;
+using ClientCore.Sorting;
+
+using ClientGUI;
+
+using DTAClient.Domain.Multiplayer;
+using DTAClient.Domain.Multiplayer.CnCNet;
+using DTAClient.DXGUI.Generic;
+using DTAClient.DXGUI.Multiplayer.GameLobby;
+using DTAClient.DXGUI.Multiplayer.GameLobby.CommandHandlers;
+using DTAClient.Online;
+using DTAClient.Online.EventArguments;
+
+using Microsoft.Xna.Framework.Graphics;
+
+using Rampastring.Tools;
+using Rampastring.XNAUI;
+using Rampastring.XNAUI.XNAControls;
+
 using SixLabors.ImageSharp;
+
 using Color = Microsoft.Xna.Framework.Color;
 using Rectangle = Microsoft.Xna.Framework.Rectangle;
 
@@ -123,6 +131,9 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
         private CnCNetAccountLoginWindow accountLoginWindow;
         private CnCNetAccountManagerWindow accountManagerWindow;
 
+        /// <summary>Knows who is logged in to an account. Null if the client has no lobby API.</summary>
+        private AccountSessionManager accountSessions;
+
         private TopBar topBar;
 
         private PrivateMessagingWindow pmWindow;
@@ -132,6 +143,9 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
         private bool isInGameRoom = false;
         private bool updateDenied = false;
         private bool isRestoringAccountLogin = false;
+
+        /// <summary>Whether the user chose in this session between an account and playing as a guest.</summary>
+        private bool hasChosenLoginType = false;
 
         /// <summary>The position and size of the player list while the account log out button is hidden.</summary>
         private Rectangle playerListRectangle;
@@ -608,6 +622,8 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
 
         private void PostUIInit()
         {
+            InitializeAccountSessions();
+
             sndGameCreated = new EnhancedSoundEffect("gamecreated.wav");
             sndGameInviteReceived = new EnhancedSoundEffect("pm.wav");
 
@@ -765,6 +781,8 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
         {
             connectionManager.SendCustomMessage(new QueuedMessage("AWAY",
                 QueuedMessageType.SYSTEM_MESSAGE, 0));
+
+            WindowManager.AddCallback(new Action(() => accountSessions?.UpdateNickname()));
         }
 
         private void Instance_SettingsSaved(object sender, EventArgs e)
@@ -843,6 +861,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
         /// </summary>
         private void LoginWindow_Connect(object sender, EventArgs e)
         {
+            SetAccountNickname(null);
             connectionManager.Connect();
             loginWindow.Disable();
 
@@ -895,6 +914,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
         private void AccountManagerWindow_Logout(object sender, EventArgs e)
         {
             accountManagerWindow.Disable();
+            SetAccountNickname(null);
             ShowAccountLoginPrompt();
         }
 
@@ -910,10 +930,17 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
             accountLoginPrompt?.Enable();
         }
 
+        private void ShowAccountLoginPromptIfDisconnected()
+        {
+            if (!connectionManager.IsConnected && !connectionManager.IsAttemptingConnection)
+                ShowAccountLoginPrompt();
+        }
+
         /// <summary>
-        /// Restores the saved account login in the background, then asks the user how to connect.
+        /// Restores the saved account login in the background.
         /// </summary>
-        private void RestoreAccountLogin()
+        /// <param name="onFinished">Called when the server has answered, whether or not it accepted the login.</param>
+        private void RestoreAccountLogin(Action onFinished)
         {
             // The user can leave and reopen the lobby before the server answers
             if (isRestoringAccountLogin)
@@ -932,19 +959,99 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
                     Logger.Log("CnCNet API initialization failed: " + ex.Message);
                 }
 
-                AddCallback(new Action(() =>
+                // Not this window's AddCallback, which would wait until the user opens the lobby
+                WindowManager.AddCallback(new Action(() =>
                 {
                     isRestoringAccountLogin = false;
-
-                    if (!connectionManager.IsConnected && !connectionManager.IsAttemptingConnection)
-                        ShowAccountLoginPrompt();
+                    onFinished();
                 }));
             });
+        }
+
+        /// <summary>
+        /// Lets the player list show who is logged in to an account, if the client has a lobby API for that.
+        /// This works for guests too.
+        /// </summary>
+        private void InitializeAccountSessions()
+        {
+            string url = ClientConfiguration.Instance.CnCNetLobbyApiUrl;
+
+            if (string.IsNullOrEmpty(url))
+                return;
+
+            if (!HttpAccountSessionSource.IsValidUrl(url))
+            {
+                Logger.Log("Ignoring CnCNetLobbyApiUrl, because it doesn't start with https://");
+                return;
+            }
+
+            var source = new HttpAccountSessionSource(url, () => CnCNetAPI.Instance.AuthToken, CnCNetAPI.Instance.GetFreshTokenAsync);
+            var service = new AccountSessionService(source, action => WindowManager.AddCallback(action));
+
+            accountSessions = new AccountSessionManager(connectionManager, service);
+            lbPlayerList.FindAccount = accountSessions.FindAccount;
+            connectionManager.WelcomeMessageReceived += (_, _) => FindAccountOfAutomaticLogin();
+
+            // Only a guess until the server confirms the login
+            connectionManager.HasAccountNickname = ClientConfiguration.Instance.UseCnCNetAPI && CnCNetAPI.Instance.HasSavedLogin;
+        }
+
+        private void SetAccountNickname(string nickname)
+        {
+            hasChosenLoginType = true;
+
+            if (accountSessions == null)
+                return;
+
+            accountSessions.AccountNickname = nickname;
+            connectionManager.HasAccountNickname = nickname != null;
+        }
+
+        /// <summary>
+        /// The client can connect on startup without showing the login windows. If the saved nickname belongs
+        /// to the saved account login, this lets the server know that the player is logged in.
+        /// </summary>
+        private void FindAccountOfAutomaticLogin()
+        {
+            if (hasChosenLoginType || isRestoringAccountLogin || !ClientConfiguration.Instance.UseCnCNetAPI)
+                return;
+
+            if (CnCNetAPI.Instance.IsAuthed)
+                UseAccountOfSavedNickname();
+            else
+                RestoreAccountLogin(UseAccountOfSavedNickname);
+        }
+
+        private void UseAccountOfSavedNickname()
+        {
+            if (!connectionManager.IsConnected)
+            {
+                // The user disconnected and opened the lobby again while we waited for the server
+                if (Enabled && !IsLoginDialogOpen)
+                    ShowAccountLoginPromptIfDisconnected();
+
+                return;
+            }
+
+            if (hasChosenLoginType)
+                return;
+
+            string nickname = UserINISettings.Instance.PlayerName;
+
+            if (CnCNetAPI.Instance.IsAuthed && CnCNetAPI.Instance.Accounts.Exists(player => player.Username == nickname))
+            {
+                SetAccountNickname(nickname);
+                accountSessions.CheckIn();
+                accountSessions.UpdateNickname();
+            }
+
+            UpdateAccountLogoutButton();
         }
 
         private void AccountManagerWindow_Connect(object sender, EventArgs e)
         {
             accountManagerWindow.Disable();
+            SetAccountNickname(ProgramConstants.PLAYERNAME);
             connectionManager.Connect();
 
             SetLogOutButtonText();
@@ -2010,6 +2117,8 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
         /// </summary>
         private void BtnAccountLogout_LeftClick(object sender, EventArgs e)
         {
+            accountSessions?.Stop();
+            SetAccountNickname(null);
             CnCNetAPI.Instance.Logout();
 
             if (connectionManager.IsConnected)
@@ -2034,7 +2143,7 @@ namespace DTAClient.DXGUI.Multiplayer.CnCNet
                     if (CnCNetAPI.Instance.IsAuthed)
                         ShowAccountLoginPrompt();
                     else
-                        RestoreAccountLogin();
+                        RestoreAccountLogin(ShowAccountLoginPromptIfDisconnected);
                 }
             }
 
